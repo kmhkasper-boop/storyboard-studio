@@ -470,3 +470,16 @@ body.ql-on{overflow:hidden}
 .cap-style .cs-val{min-width:34px;font-size:12px;color:var(--mut)}
 .ev-block[data-track]:not([data-track='1']){top:3px;height:21px;z-index:2;font-size:10.5px}
 .ev-block[data-track]:not([data-track='1']).sel{z-index:3}
+
+/* v4.6: fullscreen monitor + styled captions in Play / QuickLook + Export MP4 modal */
+.stage-capcv{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4}
+#player #plInfo,#player #plFx{z-index:5}
+.ev-fsbtn{position:absolute;right:8px;top:8px;z-index:6;background:#0009;color:#fff;border:1px solid #ffffff33;border-radius:6px;padding:3px 8px;font-size:13px;cursor:pointer;opacity:.25;transition:opacity .15s}
+#evScreen:hover .ev-fsbtn,#evScreen:fullscreen .ev-fsbtn,.ev-fsbtn:focus{opacity:1}
+#evScreen:fullscreen,#evScreen:-webkit-full-screen{width:100vw;height:100vh;max-width:none;max-height:none;border:0;border-radius:0;background:#000}
+#evScreen:fullscreen .ev-capcv,#evScreen:-webkit-full-screen .ev-capcv{z-index:5}
+.mp4-modal .mp4-row{display:flex;gap:10px;align-items:center;margin:8px 0}
+.mp4-modal .mp4-row>label:first-child{width:110px;color:var(--mut);font-size:13px}
+.mp4-modal progress{width:100%;height:12px;border-radius:6px;accent-color:#4dabf7}
+.mp4-prog{margin:12px 0 4px}
+.mp4-status{font-size:12.5px;margin-top:4px}

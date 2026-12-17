@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v4.5';
+  const APP_VERSION = 'v4.6';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -657,7 +657,8 @@
       el('button', { id: 'evCapOn', class: 'ev-tog' + (capOn ? ' on' : ''), title: 'Show captions on the monitor', onclick: () => mutate(d => { const c = capEnsure(d); c.enabled = !(c.enabled !== false); }) }, capOn ? '💬 Captions on' : '💬 Captions off'),
       el('button', { id: 'evCapStyle', title: 'Caption look: animation, font, size, colours, position', onclick: capStylePanel }, 'Aa Style'),
       el('button', { id: 'evCapImport', title: 'Import captions: .srt, .vtt, .lrc (word-timed too), .json (cues, Whisper, ElevenLabs Scribe)', onclick: capImport }, '⤓ Import'),
-      el('button', { id: 'evCapExport', title: 'Export the captions as .srt', onclick: capExport }, '⤒ .srt'));
+      el('button', { id: 'evCapExport', title: 'Export the captions as .srt', onclick: capExport }, '⤒ .srt'),
+      el('button', { id: 'evExportMp4', class: 'primary', title: 'Export the entire edit as MP4 (with or without captions)', onclick: evExportMp4Dialog }, '🎬 Export MP4'));
     box.append(...[head, el('div', { class: 'ev-top' }, ep.mon, E.transport), tools, el('div', { id: 'evInsp', class: 'ev-bar ev-insp' }), el('div', { id: 'evCueBar', class: 'ev-bar ev-cuebar' }), el('div', { class: 'ev-body' }, names, scroll),
       !doc.storylines.length ? el('p', { class: 'muted ev-hint' }, 'This board has no storylines yet, so everything is one lane. Add storylines with ✎ Storylines (Story tab) and pick one per page.') : null,
       el('p', { class: 'muted ev-hint' }, 'Blocks sit at their song time (dashed = no song time, placed by duration after the previous shot). Drag a clip to move it, its edges to trim; that edit lives on the timeline only (pages stay as they are). Hidden lanes: ' + (hidden.size ? [...hidden].map(id => S.storylineById(doc, id).name).join(', ') : 'none') + '. Click the ruler, the song lane or a block to jump there; drag to scrub. Space / P = play / pause · ←/→ = 1 frame · Shift+←/→ = 1 s · Enter = big preview.')].filter(Boolean));
@@ -677,7 +678,8 @@
     ep.vids = [mk(), mk()]; ep.img = el('img', { class: 'ev-img', alt: '', hidden: true });
     ep.black = el('div', { class: 'ev-black' }); ep.cap = el('div', { class: 'ev-cap' }); ep.warn = el('div', { class: 'ev-warn', hidden: true });
     ep.capCv = el('canvas', { class: 'ev-capcv', id: 'evCapCv' });
-    ep.mon = el('div', { class: 'ev-monitor' }, el('div', { class: 'ev-screen', id: 'evScreen' }, ep.black, ep.img, ...ep.vids, ep.capCv, ep.warn), ep.cap);
+    const fsBtn = el('button', { id: 'evFsBtn', class: 'ev-fsbtn', title: 'Fullscreen monitor (F)', onclick: (e) => { e.stopPropagation(); evToggleFullscreen(); } }, '⛶');
+    ep.mon = el('div', { class: 'ev-monitor' }, el('div', { class: 'ev-screen', id: 'evScreen' }, ep.black, ep.img, ...ep.vids, ep.capCv, fsBtn, ep.warn), ep.cap);
     if (document.fonts) { document.fonts.ready.then(epDrawCaptions); document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', epDrawCaptions); }
     if (window.ResizeObserver) new ResizeObserver(() => epDrawCaptions()).observe(ep.mon);
     ep.vids.forEach(v => {
@@ -875,6 +877,7 @@
     const transport = el('div', { class: 'ev-transport' },
       el('button', { id: 'evPlay', class: 'primary', title: 'Play / pause the edit with the song (P)', onclick: epToggle }, ep.playing ? '⏸' : '▶'),
       el('button', { id: 'evRew', title: 'Back to the start', onclick: () => epSeek(ep.prog.start < 1 ? 0 : ep.prog.start) }, '⏮'),
+      el('button', { id: 'evFs', title: 'Fullscreen monitor with captions (F)', onclick: evToggleFullscreen }, '⛶'),
       el('span', { id: 'evTime', class: 'ev-time' }, S.fmtTime(ep.t, true) + ' / ' + S.fmtTime(epEnd(), true)),
       el('button', { id: 'evSongOnly', class: 'ev-tog' + (m.songOnly ? ' on' : ''), title: 'Master: only the song plays (all clip sound muted). Switch off to hear clip sound, then mute / solo lanes or clips.', onclick: () => { ep.mix.songOnly = !ep.mix.songOnly; epMixSave(); } }, m.songOnly ? '🔇 Clips muted · song only' : '🔊 Clip sound on'),
       el('button', { id: 'evSongMute', class: 'ev-tog' + (m.song ? '' : ' off'), title: 'Song on / muted (it stays the clock)', onclick: () => { ep.mix.song = !ep.mix.song; epMixSave(); } }, m.song ? '🎵 Song on' : '🎵 Song muted'),
@@ -1079,20 +1082,17 @@
       row('Cursor', el('label', null, cursor, ' show a typing cursor (typewriter)')),
       el('div', { class: 'modal-actions' }, el('button', { class: 'cs-reset', onclick: () => { mutate(d => { capEnsure(d).defaultStyle = S.defaultCaptionStyle(); }); closeModal(); capStylePanel(); } }, 'Reset style'), el('button', { class: 'primary', onclick: closeModal }, 'Done'))), { wide: false });
   }
-  /** Draw the captions for ep.t on the monitor canvas (crisp: device pixels, sized to the picture; font size is relative to 1080p). */
-  function epDrawCaptions() {
-    const cv = ep.capCv; if (!cv || !cv.isConnected) return;
-    const scr = cv.parentElement; let w = scr.clientWidth, h = scr.clientHeight; if (!w || !h) return; const dpr = window.devicePixelRatio || 1;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-    { // the picture rect for the board aspect (the screen letterboxes it)
-      const [aw, ah] = String(doc && doc.aspect || '16:9').split(':').map(Number); const a = aw > 0 && ah > 0 ? aw / ah : 16 / 9;
-      let fw = w, fh = w / a; if (fh > h) { fh = h; fw = h * a; } g.setTransform(dpr, 0, 0, dpr, ((w - fw) / 2) * dpr, ((h - fh) / 2) * dpr); w = fw; h = fh;
-    }
-    const fr = doc ? S.captionFrame(doc.captions, ep.t) : null; ep.capFrame = fr;
-    if (!fr) { cv.dataset.text = ''; cv.dataset.cue = ''; return; }
+  // ---------- v4.6: shared styled-caption renderer (Edit fullscreen, Play, Spacebar preview) & Quick Export MP4 ----------
+  function hasStyledCaptions() { return !!(doc && doc.captions && doc.captions.enabled !== false && Array.isArray(doc.captions.cues) && doc.captions.cues.length); }
+  /** Draw styled captions for song time t onto 2D context g inside picture rect (0, 0, w, h). Returns { text, cue, frame } or null. */
+  function drawCaptionOnCtx(g, w, h, captions, t) {
+    const fr = captions ? S.captionFrame(captions, t) : null;
+    if (!fr) return null;
     const st = fr.style; const k = h / 1080; const fs = Math.max(6, st.fontSize * k);
-    g.font = fs + 'px ' + st.fontFamily; if ('letterSpacing' in g) g.letterSpacing = (st.letterSpacing || 0) * k + 'px'; g.textBaseline = 'middle';
+    g.save();
+    g.font = fs + 'px ' + st.fontFamily;
+    if ('letterSpacing' in g) g.letterSpacing = (st.letterSpacing || 0) * k + 'px';
+    g.textBaseline = 'middle';
     const space = g.measureText(' ').width; const maxW = w * 0.9; const lines = [[]]; let lw = 0;
     for (const wd of fr.words) { const ww = g.measureText(wd.text).width; if (lines[lines.length - 1].length && lw + space + ww > maxW) { lines.push([]); lw = 0; } const L = lines[lines.length - 1]; lw += (L.length ? space : 0) + ww; L.push({ wd, ww }); }
     let lastVis = -1; lines.forEach((L, i) => { if (L.some(o => o.wd.chars > 0)) lastVis = i; });
@@ -1114,8 +1114,354 @@
         x += ww + space;
       }
     });
-    cv.dataset.text = shown; cv.dataset.cue = fr.cue.id;
+    g.restore();
+    return { text: shown, cue: fr.cue.id, frame: fr };
   }
+  /** Resize cv to its container (device pixels), letterbox to doc.aspect, and draw styled captions for song time t. */
+  function drawStageCaptions(cv, t, allow) {
+    if (!cv || !cv.isConnected) return null;
+    const scr = cv.parentElement; let w = scr ? scr.clientWidth : 0, h = scr ? scr.clientHeight : 0; if (!w || !h) return null;
+    const dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    if (!allow || !doc || t === null || t === undefined || !isFinite(t)) { cv.dataset.text = ''; cv.dataset.cue = ''; return null; }
+    const [aw, ah] = String(doc.aspect || '16:9').split(':').map(Number); const a = aw > 0 && ah > 0 ? aw / ah : 16 / 9;
+    let fw = w, fh = w / a; if (fh > h) { fh = h; fw = h * a; }
+    g.setTransform(dpr, 0, 0, dpr, ((w - fw) / 2) * dpr, ((h - fh) / 2) * dpr);
+    const res = drawCaptionOnCtx(g, fw, fh, doc.captions, t);
+    cv.dataset.text = res ? res.text : ''; cv.dataset.cue = res ? res.cue : '';
+    return res ? res.frame : null;
+  }
+  function plSongTime() {
+    const a = $('#plAudio');
+    if (a && songOn() && a.readyState >= 2 && !a.paused) return a.currentTime;
+    const p = pl.seq[pl.i]; if (!p) return 0;
+    const st = S.parseTime(p.start);
+    return (st !== null ? st : (doc.audioOffset || 0) + (pl.starts[pl.i] || 0)) + pl.elapsed;
+  }
+  function plDrawCaptions() {
+    const cv = $('#plCapCv'); if (!cv) return;
+    if ($('#player').hidden) { cv.dataset.text = ''; cv.dataset.cue = ''; return; }
+    const on = $('#plCaptions').checked && hasStyledCaptions();
+    $('#plCaption').hidden = on;
+    drawStageCaptions(cv, plSongTime(), on);
+  }
+  function qlSongTime() {
+    const f = ql.id && findPage(ql.id); if (!f) return null; const p = f.page;
+    const tl = S.editTimeline(doc);
+    const b = (selEid && tl.blocks.find(x => x.eid === selEid && x.id === p.id)) || tl.blocks.find(x => x.id === p.id);
+    const s0 = b ? b.start : S.parseTime(p.start);
+    if (s0 === null) return null;
+    const d = Math.max(0.01, b ? b.end - b.start : dur(p));
+    return s0 + (((performance.now() - ql.t0) / 1000) % d);
+  }
+  function qlDrawCaptions() {
+    const cv = $('#qlCapCv'); if (!cv) return;
+    if (!ql.open) { cv.dataset.text = ''; cv.dataset.cue = ''; return; }
+    const t = qlSongTime();
+    drawStageCaptions(cv, t, t !== null && hasStyledCaptions());
+  }
+  function redrawAllCaptions() { epDrawCaptions(); plDrawCaptions(); qlDrawCaptions(); }
+  function evToggleFullscreen() {
+    const scr = document.getElementById('evScreen'); if (!scr) return;
+    const cur = document.fullscreenElement || document.webkitFullscreenElement;
+    if (cur === scr) { (document.exitFullscreen || document.webkitExitFullscreen || (() => {})).call(document); }
+    else { const req = scr.requestFullscreen || scr.webkitRequestFullscreen; if (req) Promise.resolve(req.call(scr)).catch(() => {}); }
+  }
+  function evSyncFsBtn() {
+    const scr = document.getElementById('evScreen'); const cur = document.fullscreenElement || document.webkitFullscreenElement;
+    const on = !!(scr && cur === scr);
+    const b1 = document.getElementById('evFsBtn'); if (b1) { b1.textContent = on ? '✕' : '⛶'; b1.title = on ? 'Exit fullscreen (Esc / F)' : 'Fullscreen monitor (F)'; }
+    const b2 = document.getElementById('evFs'); if (b2) b2.classList.toggle('on', on);
+  }
+  document.addEventListener('fullscreenchange', () => { evSyncFsBtn(); redrawAllCaptions(); requestAnimationFrame(redrawAllCaptions); });
+  window.addEventListener('resize', () => redrawAllCaptions());
+
+  // ---------- v4.6: Quick Export MP4 (WebCodecs H.264 + AAC/Opus + vendored Mp4Muxer, MediaRecorder fallback) ----------
+  function mp4Dimensions(aspect, preset) {
+    const [aw, ah] = String(aspect || '16:9').split(':').map(Number);
+    const a = aw > 0 && ah > 0 ? aw / ah : 16 / 9;
+    const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+    return a >= 1 ? { w: even(preset * a), h: even(preset) } : { w: even(preset), h: even(preset / a) };
+  }
+  function drawMediaFit(g, media, mw, mh, W, H) {
+    if (!mw || !mh) return;
+    const s = Math.min(W / mw, H / mh); const dw = mw * s, dh = mh * s;
+    g.drawImage(media, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  }
+  function loadExportVideo(src) {
+    return new Promise((res) => {
+      const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+      if (/^https?:/i.test(src) && !src.startsWith(location.origin)) v.crossOrigin = 'anonymous';
+      let done = false; const fin = (ok) => { if (done) return; done = true; clearTimeout(tm); res(ok ? v : null); };
+      const tm = setTimeout(() => fin(v.readyState >= 1), 8000);
+      v.addEventListener('loadeddata', () => fin(true), { once: true });
+      v.addEventListener('loadedmetadata', () => { if (v.readyState >= 2) fin(true); }, { once: true });
+      v.addEventListener('error', () => fin(false), { once: true });
+      v.src = src; v.load();
+    });
+  }
+  function seekExportVideo(v, want) {
+    const t = Math.max(0, isFinite(v.duration) ? Math.min(Math.max(0, v.duration - 0.002), want) : want);
+    if (Math.abs(v.currentTime - t) < 0.004 && v.readyState >= 2) return Promise.resolve();
+    return new Promise((res) => {
+      let done = false; const fin = () => { if (done) return; done = true; clearTimeout(tm); v.removeEventListener('seeked', fin); res(); };
+      const tm = setTimeout(fin, 1500);
+      v.addEventListener('seeked', fin, { once: true });
+      try { v.currentTime = t; } catch { fin(); }
+    });
+  }
+  function loadExportImage(src) {
+    return new Promise((res) => {
+      const im = new Image(); if (/^https?:/i.test(src) && !src.startsWith(location.origin)) im.crossOrigin = 'anonymous';
+      let done = false; const fin = (ok) => { if (done) return; done = true; clearTimeout(tm); res(ok && im.naturalWidth ? im : null); };
+      const tm = setTimeout(() => fin(false), 6000);
+      im.onload = () => fin(true); im.onerror = () => fin(false); im.src = src;
+    });
+  }
+  async function resolveExportAudio() {
+    if (ep.song && ep.song.src) return { src: ep.song.src, name: ep.song.name || 'song' };
+    if (doc && doc.audio && (doc.audio.path || doc.audio.url || doc.audio.driveId)) {
+      const r = await resolveMedia(doc.audio).catch(() => null);
+      if (r && r.playable) return { src: r.src, name: doc.audio.name || (doc.audio.path || '').split('/').pop() || 'song' };
+    }
+    return null;
+  }
+  async function prepareExportAudioBuffer(src, total, offset, wantRate) {
+    const resp = await fetch(src); const buf = await resp.arrayBuffer();
+    const AC = window.AudioContext || window.webkitAudioContext; const ac = new AC();
+    let ab; try { ab = await ac.decodeAudioData(buf); } finally { ac.close && ac.close(); }
+    const sr = wantRate || ab.sampleRate; const ch = Math.min(2, ab.numberOfChannels || 1);
+    const needSamples = Math.max(1, Math.ceil(total * sr));
+    const oac = new OfflineAudioContext(ch, needSamples, sr);
+    const srcNode = oac.createBufferSource(); srcNode.buffer = ab; srcNode.connect(oac.destination);
+    const off = Number(offset) || 0;
+    if (off >= 0) srcNode.start(0, off, total); else srcNode.start(-off, 0, Math.max(0, total + off));
+    return await oac.startRendering();
+  }
+  async function pickVideoCodec(W, H, fps, bitrate) {
+    for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.640033', 'avc1.42001f']) {
+      try { const r = await VideoEncoder.isConfigSupported({ codec, width: W, height: H, bitrate, framerate: fps }); if (r && r.supported) return codec; } catch { }
+    }
+    return null;
+  }
+  async function pickAudioCodec(channels, sampleRate) {
+    if (typeof AudioEncoder !== 'function' || typeof AudioData !== 'function') return null;
+    for (const [codec, mux, sr] of [['mp4a.40.2', 'aac', sampleRate], ['opus', 'opus', 48000]]) {
+      try { const r = await AudioEncoder.isConfigSupported({ codec, sampleRate: sr, numberOfChannels: channels, bitrate: 128000 }); if (r && r.supported) return { codec, mux, sampleRate: sr }; } catch { }
+    }
+    return null;
+  }
+  async function evExportMp4(opts) {
+    opts = opts || {}; const preset = opts.resolution || 1080; const includeCaptions = !!opts.includeCaptions;
+    const onProgress = opts.onProgress || (() => {}); const signal = opts.signal || { cancelled: false };
+    const prog = S.editProgram(doc, { hidden: prefs.hiddenLanes || [] });
+    const audInfo = await resolveExportAudio();
+    const total = Math.max(prog.end || 0, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0);
+    if (total <= 0) throw new Error('Nothing on the timeline to export.');
+    const fps = doc.fps || 24; const { w: W, h: H } = mp4Dimensions(doc.aspect, preset);
+    const totalFrames = Math.max(1, Math.ceil(total * fps));
+    const capObj = includeCaptions && doc.captions && doc.captions.cues && doc.captions.cues.length ? Object.assign({}, doc.captions, { enabled: true }) : null;
+    onProgress(0, 'Preparing clips…');
+    // Pre-resolve segments and media elements for every unique page in the program
+    const segMap = new Map(); const vidMap = new Map(); const imgMap = new Map();
+    const pages = new Map(); for (const it of prog.items) if (it.block) pages.set(it.block.page.id, it.block.page);
+    for (const [pid, p] of pages) {
+      if (signal.cancelled) return null;
+      const segs = await buildSegments(p, Math.max(W, H)).catch(() => []);
+      segMap.set(pid, segs);
+      for (const sg of segs) {
+        const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
+        if (srcs.length && !vidMap.has(srcs[0])) { const v = await loadExportVideo(srcs[0]); if (v) vidMap.set(srcs[0], v); }
+        const stList = usable((sg.stills || []).concat(cardVisual(pid) ? [cardVisual(pid)] : []));
+        if (stList.length && !imgMap.has(stList[0])) { const im = await loadExportImage(stList[0]); if (im) imgMap.set(stList[0], im); }
+      }
+    }
+    if (signal.cancelled) return null;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+    const renderAt = async (t) => {
+      g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+      const it = S.programAt(prog.items, t);
+      if (it && it.block) {
+        const b = it.block, p = b.page, si = b.sourceIn || 0, d = b.end - b.start + si, x = t - b.start + si;
+        const segs = segMap.get(p.id) || [];
+        if (segs.length) {
+          const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k];
+          const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0;
+          const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
+          const v = srcs.length ? vidMap.get(srcs[0]) : null;
+          if (v && v.videoWidth) {
+            const want = S.clipTime(sg.media, sg.speed || 1, c.x, durs[c.k], v.duration);
+            await seekExportVideo(v, want);
+            drawMediaFit(g, v, v.videoWidth, v.videoHeight, W, H);
+          } else {
+            const stList = usable((sg.stills || []).concat(cardVisual(p.id) ? [cardVisual(p.id)] : []));
+            const im = stList.length ? imgMap.get(stList[0]) : null;
+            if (im) drawMediaFit(g, im, im.naturalWidth, im.naturalHeight, W, H);
+          }
+        }
+      }
+      if (capObj) drawCaptionOnCtx(g, W, H, capObj, t);
+    };
+    const safeTitle = (doc.title || 'Storyboard').replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Storyboard';
+    const baseName = safeTitle + ' - Edit' + (includeCaptions ? ' (captions)' : '');
+    const bitrate = preset >= 1080 ? 8_000_000 : 4_500_000;
+    const vCodec = (typeof VideoEncoder === 'function' && typeof VideoFrame === 'function' && typeof Mp4Muxer !== 'undefined') ? await pickVideoCodec(W, H, fps, bitrate) : null;
+    if (!vCodec) {
+      // MediaRecorder fallback (real-time)
+      if (typeof MediaRecorder !== 'function' || typeof cv.captureStream !== 'function') throw new Error('This browser cannot export video (neither WebCodecs nor MediaRecorder is available).');
+      const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+      const ext = mime.startsWith('video/mp4') ? '.mp4' : '.webm';
+      const stream = cv.captureStream(fps);
+      let ac = null, audEl = null;
+      if (audInfo) {
+        try {
+          ac = new (window.AudioContext || window.webkitAudioContext)(); const dest = ac.createMediaStreamDestination();
+          const ab = await prepareExportAudioBuffer(audInfo.src, total, doc.audioOffset || 0, ac.sampleRate);
+          const bs = ac.createBufferSource(); bs.buffer = ab; bs.connect(dest); bs.start(0);
+          dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
+        } catch { }
+      }
+      const chunks = []; const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate });
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      const doneP = new Promise(r => { rec.onstop = r; }); rec.start(250);
+      const tStart = performance.now();
+      for (let f = 0; f < totalFrames; f++) {
+        if (signal.cancelled) { rec.stop(); if (ac) ac.close(); return null; }
+        const t = f / fps; await renderAt(t);
+        const wait = (f + 1) * 1000 / fps - (performance.now() - tStart);
+        if (wait > 1) await new Promise(r => setTimeout(r, wait));
+        onProgress((f + 1) / totalFrames, 'Recording (fallback) ' + S.fmtTime(t) + ' / ' + S.fmtTime(total) + '…');
+      }
+      rec.stop(); await doneP; if (ac) ac.close();
+      const blob = new Blob(chunks, { type: mime });
+      const filename = baseName + ext;
+      if (!opts.noDownload) { const a = el('a', { href: URL.createObjectURL(blob), download: filename }); document.body.append(a); a.click(); a.remove(); }
+      return { blob, filename, frames: totalFrames, width: W, height: H, fps, videoCodec: mime, audioCodec: audInfo ? 'fallback' : null };
+    }
+    // WebCodecs + Mp4Muxer fast non-realtime path
+    let aConf = null, decodedAudio = null;
+    if (audInfo) {
+      onProgress(0.02, 'Decoding song audio…');
+      try {
+        const probe = await pickAudioCodec(2, 48000);
+        if (probe) {
+          decodedAudio = await prepareExportAudioBuffer(audInfo.src, total, doc.audioOffset || 0, probe.sampleRate);
+          aConf = { codec: probe.codec, mux: probe.mux, sampleRate: decodedAudio.sampleRate, numberOfChannels: decodedAudio.numberOfChannels };
+        }
+      } catch (e) { console.warn('Audio decode failed, exporting video only:', e); aConf = null; decodedAudio = null; }
+    }
+    if (signal.cancelled) return null;
+    const target = new Mp4Muxer.ArrayBufferTarget();
+    const muxer = new Mp4Muxer.Muxer({
+      target,
+      video: { codec: 'avc', width: W, height: H },
+      audio: aConf ? { codec: aConf.mux, numberOfChannels: aConf.numberOfChannels, sampleRate: aConf.sampleRate } : undefined,
+      fastStart: 'in-memory',
+      firstTimestampBehavior: 'offset'
+    });
+    let encErr = null;
+    const vEnc = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: (e) => { encErr = e; }
+    });
+    vEnc.configure({ codec: vCodec, width: W, height: H, bitrate, framerate: fps });
+    let aEnc = null;
+    if (aConf && decodedAudio) {
+      aEnc = new AudioEncoder({
+        output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+        error: (e) => { encErr = e; }
+      });
+      aEnc.configure({ codec: aConf.codec, sampleRate: aConf.sampleRate, numberOfChannels: aConf.numberOfChannels, bitrate: 128000 });
+      onProgress(0.05, 'Encoding audio…');
+      const ch = decodedAudio.numberOfChannels, sr = decodedAudio.sampleRate, len = decodedAudio.length;
+      const step = aConf.mux === 'opus' ? 960 : 1024;
+      for (let off = 0; off < len; off += step) {
+        if (signal.cancelled || encErr) break;
+        const n = Math.min(step, len - off);
+        const data = new Float32Array(n * ch);
+        for (let c = 0; c < ch; c++) data.set(decodedAudio.getChannelData(c).subarray(off, off + n), c * n);
+        const ad = new AudioData({ format: 'f32-planar', sampleRate: sr, numberOfFrames: n, numberOfChannels: ch, timestamp: Math.round(off * 1_000_000 / sr), data });
+        aEnc.encode(ad); ad.close();
+        if (aEnc.encodeQueueSize > 16) await new Promise(r => setTimeout(r, 5));
+      }
+      if (!signal.cancelled && !encErr) await aEnc.flush();
+      aEnc.close();
+    }
+    if (signal.cancelled) { try { vEnc.close(); } catch { } return null; }
+    if (encErr) { try { vEnc.close(); } catch { } throw encErr; }
+    const frameUs = Math.round(1_000_000 / fps);
+    for (let f = 0; f < totalFrames; f++) {
+      if (signal.cancelled || encErr) break;
+      const t = f / fps;
+      await renderAt(t);
+      const vf = new VideoFrame(cv, { timestamp: Math.round(f * 1_000_000 / fps), duration: frameUs });
+      vEnc.encode(vf, { keyFrame: f % (fps * 2) === 0 }); vf.close();
+      if (vEnc.encodeQueueSize > 8) await new Promise(r => setTimeout(r, 10));
+      if (f % 3 === 0 || f === totalFrames - 1) {
+        onProgress(0.08 + 0.90 * ((f + 1) / totalFrames), 'Exporting ' + S.fmtTime(t) + ' / ' + S.fmtTime(total) + '…');
+        await new Promise(r => setTimeout(r, 0));
+      }
+    }
+    if (signal.cancelled) { try { vEnc.close(); } catch { } return null; }
+    if (encErr) { try { vEnc.close(); } catch { } throw encErr; }
+    onProgress(0.99, 'Finalizing MP4…');
+    await vEnc.flush(); vEnc.close();
+    muxer.finalize();
+    const blob = new Blob([target.buffer], { type: 'video/mp4' });
+    const filename = baseName + '.mp4';
+    if (!opts.noDownload) { const a = el('a', { href: URL.createObjectURL(blob), download: filename }); document.body.append(a); a.click(); a.remove(); }
+    onProgress(1, 'Done! Downloaded ' + filename);
+    return { blob, filename, frames: totalFrames, width: W, height: H, fps, videoCodec: vCodec, audioCodec: aConf ? aConf.codec : null };
+  }
+  function evExportMp4Dialog() {
+    if (!doc) return;
+    if (ep.playing) epPause();
+    const prog = S.editProgram(doc, { hidden: prefs.hiddenLanes || [] });
+    const total = Math.max(prog.end || 0, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0);
+    if (total <= 0) return toast('No shots or song on the timeline to export yet');
+    const cues = (doc.captions && doc.captions.cues) || [];
+    const capChk = el('input', { type: 'checkbox', id: 'mp4Caps' });
+    capChk.checked = hasStyledCaptions();
+    const d1080 = mp4Dimensions(doc.aspect, 1080), d720 = mp4Dimensions(doc.aspect, 720);
+    const resSel = el('select', { id: 'mp4Res' },
+      el('option', { value: '1080' }, '1080p (' + d1080.w + '×' + d1080.h + ')'),
+      el('option', { value: '720' }, '720p (' + d720.w + '×' + d720.h + ') · faster'));
+    const hasWC = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function' && typeof Mp4Muxer !== 'undefined';
+    const progBar = el('progress', { id: 'mp4Prog', max: 1, value: 0 });
+    const status = el('div', { id: 'mp4Status', class: 'mp4-status muted' });
+    const progWrap = el('div', { class: 'mp4-prog', hidden: true }, progBar, status);
+    const signal = { cancelled: false }; let running = false;
+    const goBtn = el('button', { id: 'mp4Go', class: 'primary' }, 'Export');
+    const cancelBtn = el('button', { id: 'mp4Cancel' }, 'Cancel');
+    cancelBtn.onclick = () => { if (running) { signal.cancelled = true; status.textContent = 'Cancelling…'; } else closeModal(); };
+    goBtn.onclick = async () => {
+      if (running) return; running = true; signal.cancelled = false;
+      goBtn.disabled = true; capChk.disabled = true; resSel.disabled = true; progWrap.hidden = false;
+      try {
+        const out = await evExportMp4({
+          includeCaptions: capChk.checked,
+          resolution: +resSel.value,
+          signal,
+          onProgress: (p, msg) => { progBar.value = p; status.textContent = msg; }
+        });
+        if (signal.cancelled) { status.textContent = 'Export cancelled.'; }
+        else if (out) { toast('🎬 Exported ' + out.filename); setTimeout(() => closeModal(), 600); }
+      } catch (e) { status.textContent = '⚠ Export failed: ' + (e && e.message ? e.message : e); toast('Export failed: ' + (e && e.message ? e.message : e), 6000); }
+      finally { running = false; goBtn.disabled = false; capChk.disabled = false; resSel.disabled = false; }
+    };
+    const songName = (ep.song && ep.song.src && ep.song.name) || (doc.audio && (doc.audio.name || (doc.audio.path || '').split('/').pop())) || '';
+    modal(el('div', { class: 'mp4-modal' },
+      el('h2', null, '🎬 Export MP4'),
+      el('p', { class: 'muted' }, (doc.fps || 24) + ' fps · ' + S.fmtTime(total, true) + ' · ' + (songName ? '🎵 ' + songName : 'no song (video only)')),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Captions'), el('label', null, capChk, ' Include captions', el('span', { class: 'muted' }, cues.length ? ' (' + cues.length + ' cues)' : ' (no cues yet)'))),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Resolution'), resSel),
+      !hasWC ? el('p', { class: 'muted', style: { fontSize: '12px' } }, 'Note: WebCodecs is unavailable in this browser; export will use real-time MediaRecorder fallback.') : null,
+      progWrap,
+      el('div', { class: 'modal-actions' }, cancelBtn, goBtn)));
+  }
+  /** Draw the captions for ep.t on the monitor canvas (crisp: device pixels, sized to the picture; font size is relative to 1080p). */
+  function epDrawCaptions() { ep.capFrame = drawStageCaptions(ep.capCv, ep.t, true); }
   /** Captions lane (top of the timeline). */
   function capLane(W, x, pps) {
     const caps = doc.captions; const lane = el('div', { class: 'ev-caplane' + (caps && caps.enabled === false ? ' off' : ''), style: { width: W + 'px' } });
@@ -2410,6 +2756,7 @@
     $('#plInfo').textContent = 'Page ' + pageNumber(p.id) + ' / ' + activePages().length + (p.title ? ' · ' + p.title : '') + (p.start ? ' · ' + p.start : '');
     $('#plFx').textContent = fx; $('#plFx').hidden = !fx;
     $('#plCaption').textContent = $('#plCaptions').checked ? lyr(p) : '';
+    plDrawCaptions();
     const stage = $('#player .stage');
     stage.classList.toggle('fx-flicker', /flicker/i.test(p.effect)); stage.classList.toggle('fx-strobe', /strobe/i.test(p.effect));
     const token = pl.token = Math.random();
@@ -2482,7 +2829,7 @@
       if (pl.i + 1 >= pl.seq.length) { pl.elapsed = dur(p); updateBar(); pause(); $('#plInfo').textContent += ' · end'; return; }
       pl.t0 = now; showStep(pl.i + 1, 0);
     } else { renderSegment(false); if (!$('#plSync').checked) syncAudio(false); }
-    updateBar(); pl.raf = requestAnimationFrame(tick);
+    updateBar(); plDrawCaptions(); pl.raf = requestAnimationFrame(tick);
   }
   function updateBar() {
     const t = pl.starts[pl.i] + Math.min(pl.elapsed, dur(pl.seq[pl.i]));
@@ -2494,15 +2841,15 @@
     const v = $('#plVid'); const sg = pl.segs[pl.seg];
     if (!v.hidden && sg && sg.speed > 0) { v.muted = songOn(); v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }
     $('#plImg').style.animationPlayState = 'running';
-    syncAudio(true); cancelAnimationFrame(pl.raf); pl.raf = requestAnimationFrame(tick);
+    syncAudio(true); plDrawCaptions(); cancelAnimationFrame(pl.raf); pl.raf = requestAnimationFrame(tick);
   }
   function pause() {
     pl.playing = false; $('#plToggle').textContent = '▶'; cancelAnimationFrame(pl.raf);
-    $('#plVid').pause(); $('#plAudio').pause(); $('#plImg').style.animationPlayState = 'paused';
+    $('#plVid').pause(); $('#plAudio').pause(); $('#plImg').style.animationPlayState = 'paused'; plDrawCaptions();
   }
   function stepTo(i) { i = Math.max(0, Math.min(pl.seq.length - 1, i)); pl.t0 = performance.now(); showStep(i, 0); updateBar(); }
   function closePlayer() {
-    pause(); $('#player').hidden = true; $('#plVid').removeAttribute('src'); $('#plVid').load();
+    pause(); $('#player').hidden = true; drawStageCaptions($('#plCapCv'), 0, false); $('#plVid').removeAttribute('src'); $('#plVid').load();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     const cur = pl.seq[pl.i]; if (cur) select(cur.id);
   }
@@ -2510,13 +2857,13 @@
   $('#plPrev').onclick = () => stepTo(pl.i - 1);
   $('#plNext').onclick = () => stepTo(pl.i + 1);
   $('#plClose').onclick = closePlayer;
-  $('#plCaptions').onchange = () => { $('#plCaption').textContent = $('#plCaptions').checked ? lyr(pl.seq[pl.i]) : ''; };
+  $('#plCaptions').onchange = () => { $('#plCaption').textContent = $('#plCaptions').checked ? lyr(pl.seq[pl.i]) : ''; plDrawCaptions(); };
   $('#plSong').onchange = () => { $('#plVid').muted = songOn(); syncAudio(true); };
   $('#plSync').onchange = () => syncAudio(true);
   $('#plProgress').addEventListener('click', (e) => {
     const r = e.currentTarget.getBoundingClientRect(); const t = (e.clientX - r.left) / r.width * pl.total;
     let i = pl.starts.findIndex((s, k) => t >= s && (k === pl.starts.length - 1 || t < pl.starts[k + 1]));
-    if (i < 0) i = 0; const off = t - pl.starts[i]; pl.t0 = performance.now() - off * 1000; showStep(i, off); updateBar();
+    if (i < 0) i = 0; const off = t - pl.starts[i]; pl.t0 = performance.now() - off * 1000; showStep(i, off); updateBar(); plDrawCaptions();
   });
 
 
@@ -2588,6 +2935,7 @@
    *  (or a segment with the same media) keeps its <img>/<video> as is: the old code re-ran this every loop of the page,
    *  hiding the picture and reloading it, which is what made the preview go dark and come back. */
   function qlRender(force) {
+    qlDrawCaptions();
     if (!ql.segs.length) return; const p = findPage(ql.id).page;
     const el2 = (performance.now() - ql.t0) / 1000; const { k, x } = qlSegAt(el2, p); const sg = ql.segs[k];
     const img = $('#qlImg'), vid = $('#qlVid'), blank = $('#qlBlank');
@@ -2645,7 +2993,7 @@
   }
   function qlTick(now) {
     if (!ql.open) return; const p = findPage(ql.id) && findPage(ql.id).page; if (!p) return qlClose();
-    if ((now - ql.t0) / 1000 >= dur(p)) ql.t0 = now; // the page loops; v4.1: without re-rendering (that was the flicker)
+    if ((now - ql.t0) / 1000 >= dur(p)) ql.t0 = now; qlDrawCaptions(); // the page loops; v4.1: without re-rendering (that was the flicker)
     qlRender(false);
     ql.raf = requestAnimationFrame(qlTick);
   }
@@ -2657,6 +3005,7 @@
     const t = scs[(cur < 0 ? 0 : cur) + delta]; if (t) qlShow(t.pages[0].id);
   }
   function qlClose() {
+    drawStageCaptions($('#qlCapCv'), 0, false);
     ql.open = false; ql.token = 0; ql.segTok = 0; cancelAnimationFrame(ql.raf); $('#qlook').hidden = true; document.body.classList.remove('ql-on');
     const v = $('#qlVid'); v.pause(); v.removeAttribute('src'); v.load(); v.hidden = true; $('#qlProg').hidden = true; ql.embedId = ''; qlFrameOff();
     const c = ql.id && document.querySelector('.card[data-id="' + CSS.escape(ql.id) + '"]'); if (c) c.focus({ preventScroll: true });
@@ -2736,6 +3085,7 @@
       if (e.key === ' ') { e.preventDefault(); epToggle(); return; }
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); if (ep.playing) epPause(); const st = e.shiftKey ? 1 : 1 / (doc.fps || 24); epSeek(Math.round((ep.t + (e.key === 'ArrowRight' ? st : -st)) * 1e6) / 1e6); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selCue) { e.preventDefault(); capDelete(selCue); return; }
+      if (e.key === 'f' || e.key === 'F') { e.preventDefault(); evToggleFullscreen(); return; }
       if (e.key === 'Enter') { e.preventDefault(); const t = qlTarget(); if (t) qlOpen(t); return; }
     }
     if (e.key === ' ') { e.preventDefault(); const t = qlTarget(); if (t) qlOpen(t); else toast('Click a page (or a scene header) first, then press Space for a big preview.'); return; }
@@ -2813,6 +3163,6 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, mp4Dimensions, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
   init();
 })();

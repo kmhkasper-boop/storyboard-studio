@@ -103,7 +103,7 @@
 <div id="qlook" hidden role="dialog" aria-label="Page preview">
   <div class="ql-box">
     <div id="qlStage" tabindex="-1">
-      <img id="qlImg" alt="" hidden draggable="false"><video id="qlVid" playsinline muted hidden></video><iframe id="qlFrame" hidden title="Google Drive player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe><div id="qlBlank" hidden></div><div id="qlProg" hidden><i></i></div>
+      <img id="qlImg" alt="" hidden draggable="false"><video id="qlVid" playsinline muted hidden></video><iframe id="qlFrame" hidden title="Google Drive player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe><div id="qlBlank" hidden></div><canvas id="qlCapCv" class="stage-capcv"></canvas><div id="qlProg" hidden><i></i></div>
       <div class="ql-vbtns"><button id="qlEmbed" class="ql-drive" hidden>▶ Play here</button><a id="qlDrive" class="ql-drive" hidden target="_blank" rel="noopener" title="This clip is only on Google Drive: open it there in a new tab">↗ Open in Drive</a></div>
       <button id="qlPrev" class="ql-nav" title="Previous page (←)">‹</button><button id="qlNext" class="ql-nav" title="Next page (→)">›</button>
     </div>
@@ -118,6 +118,7 @@
     <img id="plImg" alt="">
     <video id="plVid" playsinline muted></video>
     <div id="plBlank"></div>
+    <canvas id="plCapCv" class="stage-capcv"></canvas>
     <div id="plCaption"></div>
     <div id="plInfo"></div>
     <div id="plFx" hidden></div>
@@ -145,6 +146,7 @@
 <input type="file" id="fileMedia" accept="image/*,video/*" hidden>
 
 <script src="vendor/Sortable.min.js"></script>
+<script src="vendor/mp4-muxer.min.js"></script>
 <script src="lib.js"></script>
 <script src="app.js"></script>
 <datalist id="toolList"><option value="midjourney">Midjourney</option><option value="nanoBanana">Nano Banana</option><option value="imagine">Grok Imagine</option><option value="seedance">Seedance</option><option value="wan">Wan</option><option value="kling">Kling</option></datalist>
