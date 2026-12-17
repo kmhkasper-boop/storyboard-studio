@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.0';
+  const APP_VERSION = 'v5.0.1';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -884,7 +884,7 @@
       return;
     }
     const b = it.block, p = b.page, si = b.sourceIn || 0, d = b.end - b.start + si, x = t - b.start + si; // v4.5: sourceIn = start inside the page's own picture
-    const segs = ep.segs.get(p.id); if (!Array.isArray(segs)) { epSegsFor(p).then(() => { const now = ep.prog && S.programAt(ep.prog.items, ep.t); if (now && now.block && now.block.id === b.id) epFrame(true); }); return; }
+    const segs = ep.segs.get(p.id); if (!Array.isArray(segs)) { epSegsFor(p).then(() => { const now = ep.prog && S.programAt(ep.prog.items, ep.t); if (now && now.block && (now.block.eid || now.block.id) === (b.eid || b.id)) epFrame(true); }); return; }
     if (!segs.length) { if (ep.cur !== p.id + ':none') { ep.cur = p.id + ':none'; showOnly(null); ep.cap.textContent = epCaption(p, null); } return; }
     const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k]; const key = (b.eid || p.id) + ':' + c.k + ':' + c.loop;
     const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0; // v4.5: a block's speed override
@@ -1511,6 +1511,7 @@
   function plSongTime() {
     const a = $('#plAudio');
     if (a && songOn() && a.readyState >= 2 && !a.paused) return a.currentTime;
+    if (pl.editMode) return (pl.starts[pl.i] || 0) + pl.elapsed;
     const p = pl.seq[pl.i]; if (!p) return 0;
     const st = S.parseTime(p.start);
     return (st !== null ? st : (doc.audioOffset || 0) + (pl.starts[pl.i] || 0)) + pl.elapsed;
@@ -1550,7 +1551,7 @@
     const b1 = document.getElementById('evFsBtn'); if (b1) { b1.textContent = on ? '✕' : '⛶'; b1.title = on ? 'Exit fullscreen (Esc / F)' : 'Fullscreen monitor (F)'; }
     const b2 = document.getElementById('evFs'); if (b2) b2.classList.toggle('on', on);
   }
-  document.addEventListener('fullscreenchange', () => { evSyncFsBtn(); redrawAllCaptions(); requestAnimationFrame(redrawAllCaptions); });
+  document.addEventListener('fullscreenchange', () => { evSyncFsBtn(); if (view === 'edit' && ep.mon) epFrame(true); redrawAllCaptions(); requestAnimationFrame(redrawAllCaptions); });
   window.addEventListener('resize', () => redrawAllCaptions());
 
   // ---------- v4.6: Quick Export MP4 (WebCodecs H.264 + AAC/Opus + vendored Mp4Muxer, MediaRecorder fallback) ----------
@@ -1793,7 +1794,7 @@
   function evExportMp4Dialog() {
     if (!doc) return;
     if (ep.playing) epPause();
-    const prog = S.editProgram(doc, { hidden: prefs.hiddenLanes || [] });
+    const prog = S.editProgram(doc, evProgOpts());
     const total = Math.max(prog.end || 0, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0);
     if (total <= 0) return toast('No shots or song on the timeline to export yet');
     const cues = (doc.captions && doc.captions.cues) || [];
@@ -3055,21 +3056,55 @@
 
   // ---------- player (animatic) ----------
   // Each page becomes a list of segments: its cuts (looped to fill the page) or one segment with the page video/image.
-  const pl = { seq: [], i: 0, t0: 0, elapsed: 0, playing: false, raf: 0, total: 0, starts: [], token: 0, segs: [], seg: -1, lastSeek: 0 };
-  async function play(fromId) {
+  const pl = { seq: [], items: [], durs: [], editMode: false, sourceOff: 0, i: 0, t0: 0, elapsed: 0, playing: false, raf: 0, total: 0, starts: [], token: 0, segs: [], seg: -1, lastSeek: 0 };
+  async function play(fromId, opts) {
     if (!doc) return;
-    pl.seq = activePages().filter(p => p.status !== 'cut' && !p.pool);
-    if (!pl.seq.length) return toast('No pages to play');
-    pl.starts = []; let t = 0; for (const p of pl.seq) { pl.starts.push(t); t += dur(p); } pl.total = t;
-    pl.i = Math.max(0, fromId ? pl.seq.findIndex(p => p.id === fromId) : 0);
+    if (ep.playing) epPause();
+    opts = opts || {};
+    const prog = S.editProgram(doc, evProgOpts());
+    const useEdit = (S.hasEditBlocks(doc) || view === 'edit') && prog.items.some(it => it.block);
+    let initOff = 0;
+    if (useEdit) {
+      pl.editMode = true;
+      const items = prog.items.slice();
+      if (items.length && items[0].from > 0.001) items.unshift({ from: 0, to: items[0].from, block: null });
+      pl.items = items;
+      pl.seq = items.map(it => it.block ? it.block.page : null);
+      pl.starts = items.map(it => it.from);
+      pl.durs = items.map(it => Math.max(0.01, it.to - it.from));
+      pl.total = Math.max(0.01, prog.end);
+      let idx = 0;
+      const startAt = opts.at !== undefined && isFinite(opts.at) ? opts.at : (view === 'edit' && !fromId && ep.t > 0 ? ep.t : null);
+      if (startAt !== null) {
+        const at = Math.max(0, Math.min(pl.total, startAt));
+        idx = items.findIndex(it => at >= it.from && at < it.to);
+        if (idx < 0) idx = items.length - 1;
+        initOff = Math.max(0, at - items[idx].from);
+      } else if (fromId) {
+        idx = selEid ? items.findIndex(it => it.block && it.block.eid === selEid) : -1;
+        if (idx < 0) idx = items.findIndex(it => it.block && it.block.page.id === fromId);
+        if (idx < 0) idx = 0;
+      }
+      pl.i = Math.max(0, idx);
+    } else {
+      pl.editMode = false; pl.items = [];
+      pl.seq = activePages().filter(p => p.status !== 'cut' && !p.pool);
+      if (!pl.seq.length) return toast('No pages to play');
+      pl.starts = []; pl.durs = []; let t = 0;
+      for (const p of pl.seq) { const d = dur(p); pl.starts.push(t); pl.durs.push(d); t += d; }
+      pl.total = t;
+      pl.i = Math.max(0, fromId ? pl.seq.findIndex(p => p.id === fromId) : 0);
+    }
     $('#player').hidden = false;
     const ticks = $('#plTicks'); ticks.innerHTML = ''; pl.starts.forEach(s => ticks.append(el('span', { style: { left: (s / pl.total * 100) + '%' } })));
-    const a = $('#plAudio'); const ar = doc.audio ? await resolveMedia(doc.audio).catch(() => null) : null;
+    const a = $('#plAudio');
+    let ar = doc.audio ? await resolveMedia(doc.audio).catch(() => null) : null;
+    if (!(ar && ar.playable) && ep.song && ep.song.src) ar = { playable: true, src: ep.song.src };
     a.removeAttribute('src'); if (ar && ar.playable) a.src = ar.src;
     $('#plSong').parentElement.style.display = ar && ar.playable ? '' : 'none';
     $('#plSync').parentElement.style.display = ar && ar.playable ? '' : 'none';
     try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch { /* not allowed */ }
-    pl.elapsed = 0; await showStep(pl.i, 0); resume();
+    pl.elapsed = initOff; await showStep(pl.i, initOff); resume();
   }
   function songOn() { return !!$('#plAudio').getAttribute('src') && $('#plSong').checked; }
   /** Segments to show for a page (one per cut, else one). Each carries `stills`, an ordered fallback list of image URLs
@@ -3126,18 +3161,30 @@
   }
   async function showStep(i, offset) {
     pl.i = i; pl.elapsed = offset || 0; pl.seg = -1;
+    const it = pl.editMode ? pl.items[i] : null;
+    const b = it ? it.block : null;
     const p = pl.seq[i];
-    const sp = S.speedOf(p);
+    pl.sourceOff = b ? (b.sourceIn || 0) + Math.max(0, it.from - b.start) : 0;
+    const stage = $('#player .stage');
+    if (!p) {
+      $('#plInfo').textContent = it ? ('Gap · ' + S.fmtTime(it.from, true) + ' – ' + S.fmtTime(it.to, true)) : 'Gap';
+      $('#plFx').hidden = true; $('#plCaption').textContent = '';
+      stage.classList.remove('fx-flicker', 'fx-strobe');
+      $('#plImg').hidden = true; $('#plVid').hidden = true; $('#plVid').pause(); $('#plBlank').textContent = '';
+      pl.segs = []; plDrawCaptions(); syncAudio(true); return;
+    }
+    const sp = (b && b.speed !== null && b.speed !== undefined) ? b.speed : S.speedOf(p);
     const fx = [p.role && p.role !== 'linear' ? S.ROLES.find(r => r.id === p.role).label : '', sp !== 1 ? (sp < 0 ? '◀◀ reverse ' + Math.abs(sp) + '× (simulated)' : Math.round(sp * 100) + '% speed') : '', p.retime ? S.RETIMES.find(r => r.id === p.retime).label + ' (not simulated)' : '', p.effect ? 'effect: ' + p.effect : '', p.cuts.length ? p.cuts.length + ' cuts' : ''].filter(Boolean).join(' · ');
-    $('#plInfo').textContent = 'Page ' + pageNumber(p.id) + ' / ' + activePages().length + (p.title ? ' · ' + p.title : '') + (p.start ? ' · ' + p.start : '');
+    const trBadge = b && (b.track || 1) > 1 ? ' · V' + b.track : '';
+    $('#plInfo').textContent = 'Page ' + pageNumber(p.id) + ' / ' + activePages().length + (p.title ? ' · ' + p.title : '') + trBadge + (!pl.editMode && p.start ? ' · ' + p.start : '');
     $('#plFx').textContent = fx; $('#plFx').hidden = !fx;
     $('#plCaption').textContent = $('#plCaptions').checked ? lyr(p) : '';
     plDrawCaptions();
-    const stage = $('#player .stage');
     stage.classList.toggle('fx-flicker', /flicker/i.test(p.effect)); stage.classList.toggle('fx-strobe', /strobe/i.test(p.effect));
     const token = pl.token = Math.random();
     const segs = await buildSegments(p);
     if (token !== pl.token) return;
+    if (b && b.speed !== null && b.speed !== undefined) segs.forEach(sg => { sg.speed = b.speed; });
     pl.segs = segs;
     renderSegment(true);
     syncAudio(true);
@@ -3157,7 +3204,7 @@
   }
   function renderSegment(force) {
     if (!pl.segs.length) return;
-    const p = pl.seq[pl.i]; const { k, x } = segAt(pl.elapsed); const sg = pl.segs[k];
+    const p = pl.seq[pl.i]; if (!p) return; const { k, x } = segAt(pl.elapsed + (pl.sourceOff || 0)); const sg = pl.segs[k];
     const img = $('#plImg'), vid = $('#plVid'), blank = $('#plBlank');
     if (force || k !== pl.seg) {
       pl.seg = k;
@@ -3193,22 +3240,24 @@
     const a = $('#plAudio'); if (!a.getAttribute('src')) return;
     if (!songOn() || !pl.playing) { a.pause(); return; }
     const p = pl.seq[pl.i];
-    const st = $('#plSync').checked ? S.parseTime(p.start) : null;
-    const want = (st !== null ? st : (doc.audioOffset || 0) + pl.starts[pl.i]) + pl.elapsed;
+    const st = !pl.editMode && p && $('#plSync').checked ? S.parseTime(p.start) : null;
+    const want = pl.editMode ? (pl.starts[pl.i] + pl.elapsed) : ((st !== null ? st : (doc.audioOffset || 0) + pl.starts[pl.i]) + pl.elapsed);
     if (seek || Math.abs(a.currentTime - want) > 0.35) { try { a.currentTime = want; } catch { } }
     if (a.paused) a.play().catch(() => {});
   }
   function tick(now) {
     if (!pl.playing) return;
-    const p = pl.seq[pl.i]; pl.elapsed = (now - pl.t0) / 1000;
-    if (pl.elapsed >= dur(p)) {
-      if (pl.i + 1 >= pl.seq.length) { pl.elapsed = dur(p); updateBar(); pause(); $('#plInfo').textContent += ' · end'; return; }
+    const stepD = pl.durs[pl.i] || (pl.seq[pl.i] ? dur(pl.seq[pl.i]) : 0.1);
+    pl.elapsed = (now - pl.t0) / 1000;
+    if (pl.elapsed >= stepD) {
+      if (pl.i + 1 >= pl.seq.length) { pl.elapsed = stepD; updateBar(); pause(); $('#plInfo').textContent += ' · end'; return; }
       pl.t0 = now; showStep(pl.i + 1, 0);
-    } else { renderSegment(false); if (!$('#plSync').checked) syncAudio(false); }
+    } else { renderSegment(false); if (!$('#plSync').checked || pl.editMode) syncAudio(false); }
     updateBar(); plDrawCaptions(); pl.raf = requestAnimationFrame(tick);
   }
   function updateBar() {
-    const t = pl.starts[pl.i] + Math.min(pl.elapsed, dur(pl.seq[pl.i]));
+    const stepD = pl.durs[pl.i] || (pl.seq[pl.i] ? dur(pl.seq[pl.i]) : 0);
+    const t = (pl.starts[pl.i] || 0) + Math.min(pl.elapsed, stepD);
     $('#plFill').style.width = (t / pl.total * 100) + '%';
     $('#plTime').textContent = S.fmtTime(t) + ' / ' + S.fmtTime(pl.total);
   }
@@ -3233,7 +3282,7 @@
   $('#plPrev').onclick = () => stepTo(pl.i - 1);
   $('#plNext').onclick = () => stepTo(pl.i + 1);
   $('#plClose').onclick = closePlayer;
-  $('#plCaptions').onchange = () => { $('#plCaption').textContent = $('#plCaptions').checked ? lyr(pl.seq[pl.i]) : ''; plDrawCaptions(); };
+  $('#plCaptions').onchange = () => { $('#plCaption').textContent = $('#plCaptions').checked && pl.seq[pl.i] ? lyr(pl.seq[pl.i]) : ''; plDrawCaptions(); };
   $('#plSong').onchange = () => { $('#plVid').muted = songOn(); syncAudio(true); };
   $('#plSync').onchange = () => syncAudio(true);
   $('#plProgress').addEventListener('click', (e) => {
