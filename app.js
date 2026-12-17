@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.0.1';
+  const APP_VERSION = 'v5.1';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -650,7 +650,10 @@
         title: 'V' + (b.track || 1) + ' · Page ' + labels.get(p.id) + (p.title ? ' · ' + p.title : '') + (sl ? ' · ' + sl.name : '') + '\n' + S.fmtTime(b.start, true) + '–' + S.fmtTime(b.end, true) + (b.sourceIn ? ' · from ' + (Math.round(b.sourceIn * 100) / 100) + ' s into the shot' : '') + (b.locked ? '\n🔒 locked' : '\nDrag = move (across layers too) · edges = trim · Alt+drag = slip · Shift/Cmd+click = multi-select') + '\nClick = select · B = split · Enter = preview · double-click = drawer' },
         b.locked ? null : el('span', { class: 'ev-h l' }),
         doc.storylines.length ? el('span', { class: 'sl-dot', title: sl ? sl.name : '' }) : null,
-        el('span', { class: 'n' }, (b.locked ? '🔒' : '') + labels.get(p.id)), w > 40 ? el('span', { class: 't' }, p.title || p.code || '') : null, b.locked ? null : el('span', { class: 'ev-h r' }));
+        el('span', { class: 'n' }, (b.locked ? '🔒' : '') + labels.get(p.id)),
+        (() => { const bt = b.takeId ? S.blockTake(p, b.takeId) : null; return bt ? el('span', { class: 'ev-badge ev-btake', title: 'Take ' + (bt.index + 1) + ': ' + (bt.take.version || bt.take.name || '') }, 'T' + (bt.index + 1)) : null; })(),
+        (() => { const sp = b.speed !== null && b.speed !== undefined ? b.speed : S.speedOf(p); return sp !== 1 ? el('span', { class: 'ev-badge ev-bspd', title: 'Clip speed ' + sp + '×' }, sp + '×') : null; })(),
+        w > 40 ? el('span', { class: 't' }, p.title || p.code || '') : null, b.locked ? null : el('span', { class: 'ev-h r' }));
       blk.addEventListener('pointerdown', (e) => evBlockDown(e, b, blk, lane));
       blk.addEventListener('dblclick', () => { drawer = true; select(p.id, b.eid); renderEditor(); });
       return blk;
@@ -710,6 +713,7 @@
       prefs.evSnap !== false ? el('span', { class: 'ev-snap-opts' }, sOpt('downbeats', 'Downbeats'), sOpt('beats', 'Beats'), sOpt('words', 'Words')) : null,
       el('span', { class: 'muted ev-mode', title: mat ? 'The timeline is its own edit now (saved as edit.blocks); the board pages are unchanged.' : 'The timeline follows the board (song times and order). Your first drag or trim makes it its own edit.' }, mat ? '✂ Own edit · ' + mode + ' · ' + doc.edit.blocks.length + ' clips' : '⇆ Follows the board'),
       mat ? el('button', { id: 'evRebuild', title: 'Throw the timeline edits away and follow the board again (undo brings them back)', onclick: () => { if (confirm('Rebuild the timeline from the board? Your moves and trims on the timeline are dropped (Undo brings them back). Pages are not changed.')) { mutate(d => { delete d.edit; }); selEid = null; selEids.clear(); toast('Timeline rebuilt from the board'); } } }, '↺ Rebuild from board') : null,
+      mat ? el('button', { id: 'evApplyAllTimings', title: 'Copy trimmed Edit clip durations/times back to board pages (canon fields untouched)', onclick: evApplyAllTimingsDialog }, '⏱ Apply timings…') : null,
       mat ? (() => { const used = new Set(doc.edit.blocks.map(x => x.pageId)); const fresh = S.deriveEditBlocks(doc).filter(x => !used.has(x.pageId)); return fresh.length ? el('button', { id: 'evAddNew', title: 'Pages on the board that are not in the timeline edit yet (e.g. new from Mirrage): add them at their board song time', onclick: () => mutate(d => { const bl = S.materializeEdit(d); const have = new Set(bl.map(x => x.id)); let n = bl.length; for (const f of fresh) { let id; do { id = 'e_' + String(++n).padStart(3, '0'); } while (have.has(id)); have.add(id); const c = Object.assign({}, f, { id, start: r3(f.start), duration: r3(f.duration) }); delete c.timed; bl.push(c); } }) }, '＋ ' + fresh.length + ' new on the board') : null; })() : null,
       el('span', { class: 'spacer' }),
       el('button', { id: 'evCapOn', class: 'ev-tog' + (capOn ? ' on' : ''), title: 'Show captions on the monitor', onclick: () => mutate(d => { const c = capEnsure(d); c.enabled = !(c.enabled !== false); }) }, capOn ? '💬 Captions on' : '💬 Captions off'),
@@ -717,6 +721,7 @@
       el('button', { id: 'evCapImport', title: 'Import captions: .srt, .vtt, .lrc (word-timed too), .json (cues, Whisper, ElevenLabs Scribe)', onclick: capImport }, '⤓ Import'),
       el('button', { id: 'evCapExport', title: 'Export the captions as .srt', onclick: capExport }, '⤒ .srt'),
       el('button', { id: 'evCapExportAss', title: 'Export the captions as .ass (SubStation Alpha with positioning & karaoke)', onclick: capExportASS }, '⤒ .ass'),
+      el('button', { id: 'evCapExportAlpha', title: 'Export transparent alpha caption overlay (PNG sequence .zip or WebM VP9 Alpha) for DaVinci Resolve', onclick: evExportCaptionsAlphaDialog }, '🎞 Alpha Captions'),
       el('button', { id: 'evExportResolve', title: 'Export 24 fps Resolve timelines (OTIO + caption markers, FCPXML, EDL, CSV)', onclick: evExportMenuDialog }, '🎞 Resolve…'),
       el('button', { id: 'evExportMp4', class: 'primary', title: 'Export the entire edit as MP4 (with or without captions)', onclick: evExportMp4Dialog }, '🎬 Export MP4'));
     const bodyWrap = el('div', { class: 'ev-main' }, prefs.evBin ? evBinPanel(tl) : null, el('div', { class: 'ev-body' }, names, scroll));
@@ -766,9 +771,11 @@
     ep.codec.set(name, 'this browser can’t decode its video (codec, e.g. ProRes or 10-bit HEVC)');
     toast('⚠ ' + name + ' can’t play in this browser (codec, e.g. ProRes or 10-bit HEVC). Run make-previews.command (in the kit) to make playable preview copies, or export it as H.264 MP4.', 8000);
   }
-  async function epSegsFor(p) {
-    const have = ep.segs.get(p.id); if (have) return have; // an array, or the pending promise
-    const gen = ep.segGen; const pr = buildSegments(p, 1280).catch(() => []).then(s => { if (ep.segGen === gen) ep.segs.set(p.id, s); return s; }); ep.segs.set(p.id, pr); return pr;
+  async function epSegsFor(p, takeId) {
+    const sk = takeId ? p.id + '::' + takeId : p.id;
+    const have = ep.segs.get(sk); if (have) return have; // an array, or the pending promise
+    const pg = takeId ? S.resolveBlockPage(p, { takeId }) : p;
+    const gen = ep.segGen; const pr = buildSegments(pg, 1280).catch(() => []).then(s => { if (ep.segGen === gen) ep.segs.set(sk, s); return s; }); ep.segs.set(sk, pr); return pr;
   }
   function epEnd() { const P = ep.prog; return Math.max(P ? P.end : 0, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0); }
   function epNow() {
@@ -884,9 +891,10 @@
       return;
     }
     const b = it.block, p = b.page, si = b.sourceIn || 0, d = b.end - b.start + si, x = t - b.start + si; // v4.5: sourceIn = start inside the page's own picture
-    const segs = ep.segs.get(p.id); if (!Array.isArray(segs)) { epSegsFor(p).then(() => { const now = ep.prog && S.programAt(ep.prog.items, ep.t); if (now && now.block && (now.block.eid || now.block.id) === (b.eid || b.id)) epFrame(true); }); return; }
-    if (!segs.length) { if (ep.cur !== p.id + ':none') { ep.cur = p.id + ':none'; showOnly(null); ep.cap.textContent = epCaption(p, null); } return; }
-    const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k]; const key = (b.eid || p.id) + ':' + c.k + ':' + c.loop;
+    const sk = b.takeId ? p.id + '::' + b.takeId : p.id;
+    const segs = ep.segs.get(sk); if (!Array.isArray(segs)) { epSegsFor(p, b.takeId).then(() => { const now = ep.prog && S.programAt(ep.prog.items, ep.t); if (now && now.block && (now.block.eid || now.block.id) === (b.eid || b.id)) epFrame(true); }); return; }
+    if (!segs.length) { if (ep.cur !== sk + ':none') { ep.cur = sk + ':none'; showOnly(null); ep.cap.textContent = epCaption(p, null); } return; }
+    const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k]; const key = (b.eid || p.id) + ':' + (b.takeId || '') + ':' + c.k + ':' + c.loop;
     const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0; // v4.5: a block's speed override
     const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
     if (srcs.length) {
@@ -921,7 +929,7 @@
   /** Load the next shot's clip into the spare video element so the cut is instant. */
   async function epPreload(it) {
     const items = ep.prog.items; const i = items.indexOf(it); const nx = items.slice(i + 1).find(x => x.block); if (!nx) return;
-    const segs = await epSegsFor(nx.block.page); const sg = segs && segs[0]; const src = sg && sg.kind === 'video' ? usable(sg.srcs || [])[0] : null; if (!src) return;
+    const segs = await epSegsFor(nx.block.page, nx.block.takeId); const sg = segs && segs[0]; const src = sg && sg.kind === 'video' ? usable(sg.srcs || [])[0] : null; if (!src) return;
     const spare = ep.vids[(ep.act + 1) % 2]; if (ep.vids.some(v => v._src === src)) return;
     if (!spare.hidden) return; spare._src = src; spare._fresh = true; spare.src = src; spare._name = sg.media && (sg.media.name || (sg.media.path || '').split('/').pop());
   }
@@ -1186,6 +1194,7 @@
         el('button', { class: 'primary', id: 'evExpOtio', onclick: () => { closeModal(); exportResolveDialog(); } }, '🎞 DaVinci Resolve (OTIO + FCPXML)'),
         el('button', { id: 'evExpEdl', onclick: () => { closeModal(); exportEdit('edl'); } }, 'CMX3600 EDL (.edl)'),
         el('button', { id: 'evExpCsv', onclick: () => { closeModal(); exportEdit('csv'); } }, 'Edit CSV (.csv)'),
+        el('button', { id: 'evExpAlphaCaps', onclick: () => { closeModal(); evExportCaptionsAlphaDialog(); } }, '🎞 Captions Overlay (Alpha)'),
         el('button', { onclick: closeModal }, 'Close'))));
   }
   /** Snap targets (song seconds): clip/cue edges, playhead, downbeats, optional beats, optional caption words. */
@@ -1342,10 +1351,69 @@
       num('ev-idur', 'Duration', b.end - b.start, (eb, v) => { const mx = evSrcLen(b); eb.duration = Math.max(1 / fps, mx !== null ? Math.min(v, mx - (eb.sourceIn || 0)) : v); }, 'Seconds on the timeline'),
       num('ev-isrc', 'Source in', b.sourceIn || 0, (eb, v) => { eb.sourceIn = Math.max(0, v); }, 'Seconds into the page\u2019s own picture (0 = as on the board)'),
       el('button', { class: 'ev-ilock' + (b.locked ? ' on' : ''), title: b.locked ? 'Unlock: let the clip move and trim' : 'Lock: the clip can\u2019t be moved or trimmed (and magnetic pushes skip it)', onclick: () => evEditBlock(b.eid, (eb) => { eb.locked = !eb.locked; }, { noRipple: true }) }, b.locked ? '🔒 Locked' : '🔓 Lock'),
+      (() => {
+        if (!Array.isArray(p.takes) || !p.takes.length) return null;
+        const sel = el('select', { class: 'ev-itake', title: 'Swap take on this timeline clip only (canon page & takes[].pick stay untouched)' },
+          el('option', { value: '' }, 'Default take'),
+          ...p.takes.map((tk, idx) => el('option', { value: S.takeKey(tk, idx) }, 'T' + (idx + 1) + ': ' + (tk.version || tk.name || (tk.path || '').split('/').pop() || ('take ' + (idx + 1))) + (tk.pick ? ' ★' : ''))));
+        sel.value = b.takeId || ''; sel.disabled = b.locked;
+        sel.onchange = () => evEditBlock(b.eid, (eb) => { if (eb.locked) return false; eb.takeId = sel.value; }, { noRipple: true });
+        return el('label', { class: 'ev-ifld' }, 'Take', sel);
+      })(),
+      (() => {
+        const curSp = b.speed !== null && b.speed !== undefined ? b.speed : S.speedOf(p);
+        const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+        const applySp = (v) => {
+          v = Math.max(0.1, Math.min(4, Math.round(v * 100) / 100));
+          evEditBlock(b.eid, (eb) => {
+            if (eb.locked) return false;
+            const oldSp = eb.speed !== null && eb.speed !== undefined ? Math.abs(eb.speed) : (Math.abs(S.speedOf(p)) || 1);
+            eb.speed = v === 1 ? null : v;
+            if (prefs.evScaleSpeed) eb.duration = r3(Math.max(1 / fps, eb.duration * (oldSp / v)));
+          });
+        };
+        const spSel = el('select', { class: 'ev-ispeed', title: 'Clip playback speed preset' },
+          ...presets.map(v => el('option', { value: String(v) }, v + '×')),
+          !presets.includes(curSp) ? el('option', { value: String(curSp) }, curSp + '×') : null);
+        spSel.value = String(curSp); spSel.disabled = b.locked;
+        spSel.onchange = () => { const v = parseFloat(spSel.value); if (isFinite(v) && v > 0) applySp(v); };
+        const spNum = el('input', { type: 'number', class: 'ev-ispeed-num', step: 0.05, min: 0.1, max: 4, value: String(curSp), title: 'Custom speed (0.1×–4×)' });
+        spNum.disabled = b.locked;
+        spNum.onchange = () => { const v = parseFloat(spNum.value); if (isFinite(v) && v > 0) applySp(v); };
+        const scCb = el('input', { type: 'checkbox', class: 'ev-iscale' }); scCb.checked = !!prefs.evScaleSpeed;
+        scCb.onchange = () => { prefs.evScaleSpeed = scCb.checked; savePrefs(); };
+        return el('span', { class: 'ev-ispeed-wrap' }, el('label', { class: 'ev-ifld' }, 'Speed', spSel, spNum), el('label', { class: 'ev-ifld ev-iscale-lbl', title: 'Scale clip duration proportionally when changing speed' }, scCb, 'Scale dur'));
+      })(),
       el('button', { class: 'ev-ireset', title: 'Back to the board length, from the page\u2019s first frame', disabled: b.locked ? true : null, onclick: () => evEditBlock(b.eid, (eb) => { if (eb.locked) return false; eb.sourceIn = 0; eb.speed = null; if (der) eb.duration = der.duration; }) }, '↺ Reset trim'),
+      el('button', { class: 'ev-iapply', title: 'Copy this clip\u2019s trimmed timing back to the board page (only timing fields; lyrics, prompts & notes stay untouched)' + (uses > 1 ? ' — applies this selected clip (' + S.fmtTime(b.start, true) + ')' : ''), onclick: () => evApplyTimingToPage(b.eid) }, '⏱ Apply to page'),
       el('span', { class: 'muted' }, 'V' + (b.track || 1)),
       el('button', { class: 'ev-idetails', onclick: () => { drawer = true; select(p.id, b.eid); renderEditor(); } }, 'Open details'),
       el('button', { class: 'ev-idel danger', title: 'Remove this clip from the edit (board page stays untouched)', disabled: b.locked ? true : null, onclick: () => { selEids = new Set([b.eid]); evDeleteSelectedBlocks(); } }, '🗑'));
+  }
+  function evApplyTimingToPage(eid) {
+    let res = null;
+    mutate(d => { S.materializeEdit(d); res = S.applyEditTimingToPage(d, eid); });
+    if (res) toast('⏱ Applied ' + res.duration + ' s timing to Page ' + pageNumber(res.pageId) + ' (canon fields untouched)');
+    return res;
+  }
+  function evApplyAllTimingsDialog() {
+    if (!doc || !S.hasEditBlocks(doc)) return toast('No timeline edits to apply yet');
+    const tl = S.editTimeline(doc);
+    const counts = new Map(); for (const b of tl.blocks) counts.set(b.id, (counts.get(b.id) || 0) + 1);
+    const singleCount = [...counts.values()].filter(n => n === 1).length;
+    const multiCount = [...counts.values()].filter(n => n > 1).length;
+    modal(el('div', null,
+      el('h2', null, '⏱ Apply Edit Timings to Pages'),
+      el('p', null, 'Copy trimmed Edit durations/timecodes back to ' + singleCount + ' board page' + (singleCount === 1 ? '' : 's') + ' in one undoable step.'),
+      multiCount ? el('p', { class: 'muted' }, multiCount + ' reused shot' + (multiCount === 1 ? '' : 's') + ' (×2+) will be skipped in bulk mode — select a specific clip and use “⏱ Apply to page” for those.') : null,
+      el('p', { class: 'muted' }, 'Canon fields (lyrics, prompts, motionPrompt, notes, flag, comments, takes, storyline) are never modified.'),
+      el('div', { class: 'modal-actions' },
+        el('button', { onclick: closeModal }, 'Cancel'),
+        el('button', { id: 'evApplyAllGo', class: 'primary', disabled: singleCount ? null : true, onclick: () => {
+          closeModal(); let out = null;
+          mutate(d => { out = S.applyAllEditTimingsToPages(d); });
+          if (out) toast('⏱ Applied edit timing to ' + out.updated + ' page' + (out.updated === 1 ? '' : 's') + (out.skippedMulti.length ? ' (skipped ' + out.skippedMulti.length + ' reused)' : ''));
+        } }, 'Apply to ' + singleCount + ' page' + (singleCount === 1 ? '' : 's')))));
   }
   // ----- captions -----
   function capEnsure(d) { if (!d.captions) d.captions = S.normCaptions({}); return d.captions; }
@@ -1642,15 +1710,15 @@
     onProgress(0, 'Preparing clips…');
     // Pre-resolve segments and media elements for every unique page in the program
     const segMap = new Map(); const vidMap = new Map(); const imgMap = new Map();
-    const pages = new Map(); for (const it of prog.items) if (it.block) pages.set(it.block.page.id, it.block.page);
-    for (const [pid, p] of pages) {
+    const entries = new Map(); for (const it of prog.items) if (it.block) { const b = it.block, k = b.takeId ? b.page.id + '::' + b.takeId : b.page.id; if (!entries.has(k)) entries.set(k, { pid: b.page.id, pg: S.resolveBlockPage(b.page, b) }); }
+    for (const [sk, ent] of entries) {
       if (signal.cancelled) return null;
-      const segs = await buildSegments(p, Math.max(W, H)).catch(() => []);
-      segMap.set(pid, segs);
+      const segs = await buildSegments(ent.pg, Math.max(W, H)).catch(() => []);
+      segMap.set(sk, segs);
       for (const sg of segs) {
         const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
         if (srcs.length && !vidMap.has(srcs[0])) { const v = await loadExportVideo(srcs[0]); if (v) vidMap.set(srcs[0], v); }
-        const stList = usable((sg.stills || []).concat(cardVisual(pid) ? [cardVisual(pid)] : []));
+        const stList = usable((sg.stills || []).concat(cardVisual(ent.pid) ? [cardVisual(ent.pid)] : []));
         if (stList.length && !imgMap.has(stList[0])) { const im = await loadExportImage(stList[0]); if (im) imgMap.set(stList[0], im); }
       }
     }
@@ -1661,7 +1729,7 @@
       const it = S.programAt(prog.items, t);
       if (it && it.block) {
         const b = it.block, p = b.page, si = b.sourceIn || 0, d = b.end - b.start + si, x = t - b.start + si;
-        const segs = segMap.get(p.id) || [];
+        const segs = segMap.get(b.takeId ? p.id + '::' + b.takeId : p.id) || [];
         if (segs.length) {
           const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k];
           const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0;
@@ -1834,6 +1902,159 @@
       el('div', { class: 'mp4-row' }, el('label', null, 'Captions'), el('label', null, capChk, ' Include captions', el('span', { class: 'muted' }, cues.length ? ' (' + cues.length + ' cues)' : ' (no cues yet)'))),
       el('div', { class: 'mp4-row' }, el('label', null, 'Resolution'), resSel),
       !hasWC ? el('p', { class: 'muted', style: { fontSize: '12px' } }, 'Note: WebCodecs is unavailable in this browser; export will use real-time MediaRecorder fallback.') : null,
+      progWrap,
+      el('div', { class: 'modal-actions' }, cancelBtn, goBtn)));
+  }
+  // ---------- v5.1 (Phase 3): Transparent Alpha Caption Overlay Export (PNG Sequence .zip + WebM VP9 Alpha) ----------
+  async function evExportCaptionsAlpha(opts) {
+    opts = opts || {};
+    const format = opts.format || 'png-zip';
+    const preset = opts.resolution || 1080;
+    const onProgress = opts.onProgress || (() => {});
+    const signal = opts.signal || { cancelled: false };
+    const caps = doc && doc.captions && doc.captions.cues && doc.captions.cues.length ? Object.assign({}, doc.captions, { enabled: true }) : null;
+    if (!caps) throw new Error('No caption cues to export yet.');
+    const prog = S.editProgram(doc, evProgOpts());
+    const cueEnd = Math.max(0, ...caps.cues.map(q => q.end + (q.hold || 0)));
+    const fullEnd = Math.max(prog.end || 0, cueEnd, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0);
+    const hasIO = ep.inT !== null && ep.outT !== null && ep.outT > ep.inT;
+    const useIO = opts.range === 'io' && hasIO;
+    const startT = opts.start !== undefined ? Math.max(0, opts.start) : (useIO ? ep.inT : 0);
+    const endT = opts.end !== undefined ? Math.max(startT + 0.05, opts.end) : (useIO ? ep.outT : fullEnd);
+    const durT = Math.max(0.05, endT - startT);
+    const fps = doc.fps || 24;
+    const { w: W, h: H } = mp4Dimensions(doc.aspect, preset);
+    const totalFrames = Math.max(1, Math.ceil(durT * fps));
+    const safeTitle = (doc.title || 'Storyboard').replace(/[\\/:*?"<>|]/g, '-').trim() || 'Storyboard';
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d', { alpha: true });
+
+    if (format === 'webm') {
+      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
+      if (!mime) throw new Error('Transparent WebM (MediaRecorder VP9) is not supported in this browser; use PNG Sequence (.zip) instead.');
+      const stream = cv.captureStream(fps);
+      const chunks = [];
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: preset >= 2160 ? 20_000_000 : 10_000_000 });
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      const done = new Promise(res => { rec.onstop = res; });
+      rec.start();
+      const stepMs = 1000 / fps;
+      for (let f = 0; f < totalFrames; f++) {
+        if (signal.cancelled) break;
+        const t = startT + f / fps;
+        g.clearRect(0, 0, W, H);
+        const fr = S.captionFrame(caps, t);
+        if (fr) drawCaptionOnCtx(g, W, H, caps, t);
+        if (f % 4 === 0 || f === totalFrames - 1) onProgress((f + 1) / totalFrames, 'Recording WebM alpha ' + (f + 1) + ' / ' + totalFrames + '…');
+        await new Promise(r => setTimeout(r, stepMs));
+      }
+      rec.stop(); await done;
+      if (signal.cancelled) return null;
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const filename = safeTitle + ' - Captions Alpha (' + fps + 'fps).webm';
+      if (!opts.noDownload) { const a = el('a', { href: URL.createObjectURL(blob), download: filename }); document.body.append(a); a.click(); a.remove(); }
+      onProgress(1, 'Done! Downloaded ' + filename);
+      return { blob, filename, format: 'webm', frames: totalFrames, uniqueFrames: totalFrames, width: W, height: H, fps };
+    }
+
+    // PNG Sequence (.zip) with duplicate-frame caching
+    const dir = safeTitle + '_Captions_' + fps + 'fps';
+    const pngCache = new Map();
+    const files = [];
+    let uniqueCount = 0;
+    const toPngBytes = () => new Promise((res, rej) => cv.toBlob(b => b ? b.arrayBuffer().then(ab => res(new Uint8Array(ab)), rej) : rej(new Error('PNG encode failed')), 'image/png'));
+    for (let f = 0; f < totalFrames; f++) {
+      if (signal.cancelled) return null;
+      const t = startT + f / fps;
+      const fr = S.captionFrame(caps, t);
+      const key = S.captionFrameKey(fr);
+      let bytes = pngCache.get(key);
+      if (!bytes) {
+        g.clearRect(0, 0, W, H);
+        if (fr) drawCaptionOnCtx(g, W, H, caps, t);
+        bytes = await toPngBytes();
+        pngCache.set(key, bytes);
+        uniqueCount++;
+      }
+      files.push({ name: dir + '/caption_' + String(f + 1).padStart(6, '0') + '.png', data: bytes });
+      if (f % 6 === 0 || f === totalFrames - 1) {
+        onProgress(0.92 * ((f + 1) / totalFrames), 'Rendering frame ' + (f + 1) + ' / ' + totalFrames + ' (' + uniqueCount + ' unique PNGs)…');
+        await new Promise(r => setTimeout(r, 0));
+      }
+    }
+    if (signal.cancelled) return null;
+    files.push({ name: dir + '/README.txt', data: [
+      'Storyboard Studio — Transparent Alpha Caption Overlay',
+      'Resolution: ' + W + 'x' + H + ' (RGBA PNG, full alpha transparency)',
+      'Frame rate: ' + fps + ' fps',
+      'Frames: ' + totalFrames + ' (' + S.fmtTime(startT, true) + ' – ' + S.fmtTime(endT, true) + ')',
+      'Unique frames rendered: ' + uniqueCount + ' (identical frames cached)',
+      '',
+      'DaVinci Resolve import:',
+      '1. Unzip this folder.',
+      '2. Drag the "' + dir + '" folder into Resolve\'s Media Pool.',
+      '3. Resolve automatically imports the numbered PNGs as a single ' + fps + ' fps clip with alpha.',
+      '4. Drop it onto Video Track 2 above your 4K master!'
+    ].join('\n') + '\n' });
+    onProgress(0.96, 'Packaging ZIP (' + totalFrames + ' PNGs)…');
+    await new Promise(r => setTimeout(r, 0));
+    const zipBytes = S.zipStore(files);
+    const blob = new Blob([zipBytes], { type: 'application/zip' });
+    const filename = safeTitle + ' - Captions Alpha (' + fps + 'fps).zip';
+    if (!opts.noDownload) { const a = el('a', { href: URL.createObjectURL(blob), download: filename }); document.body.append(a); a.click(); a.remove(); }
+    onProgress(1, 'Done! Downloaded ' + filename + ' (' + totalFrames + ' frames, ' + uniqueCount + ' unique)');
+    return { blob, filename, format: 'png-zip', frames: totalFrames, uniqueFrames: uniqueCount, width: W, height: H, fps };
+  }
+  function evExportCaptionsAlphaDialog() {
+    if (!doc) return;
+    if (ep.playing) epPause();
+    const cues = (doc.captions && doc.captions.cues) || [];
+    if (!cues.length) return toast('Add or import captions first before exporting an alpha overlay');
+    const prog = S.editProgram(doc, evProgOpts());
+    const cueEnd = Math.max(0, ...cues.map(q => q.end + (q.hold || 0)));
+    const fullEnd = Math.max(prog.end || 0, cueEnd, ep.song.seconds || 0, ep.audio.duration && isFinite(ep.audio.duration) ? ep.audio.duration : 0);
+    const hasIO = ep.inT !== null && ep.outT !== null && ep.outT > ep.inT;
+    const fmtSel = el('select', { id: 'capAlphaFmt' },
+      el('option', { value: 'png-zip' }, 'Transparent PNG Sequence (.zip) · recommended for DaVinci Resolve'),
+      el('option', { value: 'webm' }, 'Transparent WebM (VP9 Alpha) · real-time'));
+    const d4k = mp4Dimensions(doc.aspect, 2160), d1080 = mp4Dimensions(doc.aspect, 1080), d720 = mp4Dimensions(doc.aspect, 720);
+    const resSel = el('select', { id: 'capAlphaRes' },
+      el('option', { value: '2160' }, '4K UHD (' + d4k.w + '×' + d4k.h + ')'),
+      el('option', { value: '1080', selected: true }, '1080p (' + d1080.w + '×' + d1080.h + ')'),
+      el('option', { value: '720' }, '720p (' + d720.w + '×' + d720.h + ') · fastest'));
+    const rangeSel = el('select', { id: 'capAlphaRange' },
+      el('option', { value: 'full' }, 'Full timeline (0:00 – ' + S.fmtTime(fullEnd, true) + ')'),
+      hasIO ? el('option', { value: 'io', selected: true }, 'In / Out range (' + S.fmtTime(ep.inT, true) + ' – ' + S.fmtTime(ep.outT, true) + ')') : null);
+    const progBar = el('progress', { id: 'capAlphaProg', max: 1, value: 0 });
+    const status = el('div', { id: 'capAlphaStatus', class: 'mp4-status muted' });
+    const progWrap = el('div', { class: 'mp4-prog', hidden: true }, progBar, status);
+    const signal = { cancelled: false }; let running = false;
+    const goBtn = el('button', { id: 'capAlphaGo', class: 'primary' }, 'Export Alpha');
+    const cancelBtn = el('button', { id: 'capAlphaCancel' }, 'Cancel');
+    cancelBtn.onclick = () => { if (running) { signal.cancelled = true; status.textContent = 'Cancelling…'; } else closeModal(); };
+    goBtn.onclick = async () => {
+      if (running) return; running = true; signal.cancelled = false;
+      goBtn.disabled = true; fmtSel.disabled = true; resSel.disabled = true; rangeSel.disabled = true; progWrap.hidden = false;
+      try {
+        const out = await evExportCaptionsAlpha({
+          format: fmtSel.value,
+          resolution: +resSel.value,
+          range: rangeSel.value,
+          signal,
+          onProgress: (p, msg) => { progBar.value = p; status.textContent = msg; }
+        });
+        if (signal.cancelled) status.textContent = 'Export cancelled.';
+        else if (out) { toast('🎞 Exported ' + out.filename); setTimeout(() => closeModal(), 600); }
+      } catch (e) { status.textContent = '⚠ Export failed: ' + (e && e.message ? e.message : e); toast('Alpha export failed: ' + (e && e.message ? e.message : e), 6000); }
+      finally { running = false; goBtn.disabled = false; fmtSel.disabled = false; resSel.disabled = false; rangeSel.disabled = false; }
+    };
+    modal(el('div', { class: 'mp4-modal' },
+      el('h2', null, '🎞 Export Captions Overlay (Alpha)'),
+      el('p', { class: 'muted' }, (doc.fps || 24) + ' fps · ' + cues.length + ' caption cues · full RGBA transparency (no background).'),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Format'), fmtSel),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Resolution'), resSel),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Range'), rangeSel),
+      el('p', { class: 'muted', style: { fontSize: '12px' } }, 'Tip: Unzip and drag the folder into DaVinci Resolve\'s Media Pool — it imports as a single ' + (doc.fps || 24) + ' fps transparent clip to drop on V2 above your master!'),
       progWrap,
       el('div', { class: 'modal-actions' }, cancelBtn, goBtn)));
   }
@@ -3182,7 +3403,7 @@
     plDrawCaptions();
     stage.classList.toggle('fx-flicker', /flicker/i.test(p.effect)); stage.classList.toggle('fx-strobe', /strobe/i.test(p.effect));
     const token = pl.token = Math.random();
-    const segs = await buildSegments(p);
+    const segs = await buildSegments(b ? S.resolveBlockPage(p, b) : p);
     if (token !== pl.token) return;
     if (b && b.speed !== null && b.speed !== undefined) segs.forEach(sg => { sg.speed = b.speed; });
     pl.segs = segs;
@@ -3603,6 +3824,6 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
   init();
 })();

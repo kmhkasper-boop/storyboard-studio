@@ -764,7 +764,7 @@
       for (const b of sorted) {
         const p = b.page; const d = Math.max(0.01, b.end - b.start); const sp = b.speed !== null && b.speed !== undefined ? b.speed : speedOf(p);
         const base = { page: labels.get(p.id) || p.id, id: p.id, eid: b.eid, track: 'V' + (b.track || 1), code: p.code, role: p.role || 'linear', title: p.title, scene: sceneTitle.get(p.id) || '', songIn: fmtTime(b.start, true), songOut: fmtTime(b.end, true), effect: p.effect, retime: p.retime };
-        const pg = b.speed !== null && b.speed !== undefined ? Object.assign({}, p, { speed: b.speed }) : p;
+        const pg = resolveBlockPage(p, b);
         const segs = pageVideoSegs(pg, d, b.sourceIn);
         if (segs.length) {
           segs.forEach((sg, k) => {
@@ -773,8 +773,8 @@
             rows.push(Object.assign({}, base, { page: segs.length > 1 ? base.page + '.' + (k + 1) : base.page, clip: sg.media ? sg.media.path || sg.media.name || '' : '', driveId: sg.media ? sg.media.driveId || '' : '', version: sg.media ? sg.media.version || '' : '', srcIn: sg.srcIn, srcOut: sg.srcIn + len, speed: sg.speed, duration: sg.dur, recIn: b.start + sg.t, recOut: b.start + sg.t + sg.dur }));
           });
         } else {
-          const m = p.video || p.image;
-          rows.push(Object.assign({}, base, { clip: m ? m.path || m.name || '' : '', driveId: m ? m.driveId || '' : '', version: m ? m.version || '' : '', srcIn: b.sourceIn || 0, srcOut: (b.sourceIn || 0) + d, speed: sp, duration: d, recIn: b.start, recOut: b.end, still: !p.video && !!m }));
+          const m = pg.video || pg.image;
+          rows.push(Object.assign({}, base, { clip: m ? m.path || m.name || '' : '', driveId: m ? m.driveId || '' : '', version: m ? m.version || '' : '', srcIn: b.sourceIn || 0, srcOut: (b.sourceIn || 0) + d, speed: sp, duration: d, recIn: b.start, recOut: b.end, still: !pg.video && !!m }));
         }
       }
       return rows;
@@ -1270,7 +1270,7 @@
       const { p, s } = where.get(e.pageId) || {}; if (!p) continue;
       const a = e.start, b = e.start + Math.max(0, e.duration);
       blocks.push({ id: p.id, eid: e.id, page: p, sceneId: s.id, storyline: storylineOf(doc, p), start: a, end: b, timed: materialized ? true : e.timed !== false,
-        order: order++, track: e.track || 1, sourceIn: e.sourceIn || 0, speed: e.speed !== null && e.speed !== undefined ? e.speed : null, locked: !!e.locked, edit: materialized ? e : null });
+        order: order++, track: e.track || 1, takeId: e.takeId || '', sourceIn: e.sourceIn || 0, speed: e.speed !== null && e.speed !== undefined ? e.speed : null, locked: !!e.locked, edit: materialized ? e : null });
       cover.push([a, b]);
     }
     const start = blocks.length ? Math.min(...blocks.map(x => x.start)) : 0, end = blocks.length ? Math.max(...blocks.map(x => x.end)) : 0;
@@ -1638,6 +1638,69 @@
     return out.join('\n') + '\n';
   }
 
+  // ---------- v5.1 (Phase 3): take resolution, apply timing to page, alpha caption frame key ----------
+  function takeKey(t, idx) {
+    if (!t || typeof t !== 'object') return 'take_' + ((idx || 0) + 1);
+    return String(t.id || t.version || t.name || t.path || ('take_' + ((idx || 0) + 1)));
+  }
+  function blockTake(p, takeId) {
+    if (!p || !takeId || !Array.isArray(p.takes) || !p.takes.length) return null;
+    const tid = String(takeId);
+    for (let i = 0; i < p.takes.length; i++) {
+      const t = p.takes[i];
+      if (takeKey(t, i) === tid || ('take_' + (i + 1)) === tid || String(i) === tid || t.path === tid || t.name === tid || t.version === tid) return { take: t, index: i };
+    }
+    return null;
+  }
+  /** Non-mutating view of page `p` with edit block overrides (`takeId`, `speed`) applied. Canon page & takes stay untouched. */
+  function resolveBlockPage(p, block) {
+    if (!p || !block) return p;
+    const hasSp = block.speed !== null && block.speed !== undefined;
+    const bt = block.takeId ? blockTake(p, block.takeId) : null;
+    if (!hasSp && !bt) return p;
+    const out = Object.assign({}, p);
+    if (hasSp) out.speed = block.speed;
+    if (bt) {
+      if (isVideoMedia(bt.take)) { out.video = bt.take; out.cuts = []; }
+      else { out.image = bt.take; out.video = null; out.cuts = []; }
+    }
+    return out;
+  }
+  /** Apply one edit block's trimmed timing back to its board page. Only updates timing fields; canon fields are never touched. */
+  function applyEditTimingToPage(doc, eid) {
+    if (!doc || !eid) return null;
+    const tl = editTimeline(doc);
+    const b = tl.blocks.find(x => x.eid === eid); if (!b) return null;
+    let target = null;
+    for (const sc of (doc.scenes || [])) { const f = (sc.pages || []).find(x => x.id === b.id); if (f) { target = f; break; } }
+    if (!target) return null;
+    const durVal = r3(Math.max(0.01, b.end - b.start));
+    target.duration = durVal;
+    if (target.start || target.end) {
+      target.start = fmtTime(b.start, true);
+      target.end = fmtTime(b.start + durVal, true);
+    }
+    return { pageId: target.id, duration: durVal, start: target.start, end: target.end };
+  }
+  /** Bulk-apply edit block timings back to board pages (skips shots reused multiple times on the timeline). */
+  function applyAllEditTimingsToPages(doc) {
+    if (!doc) return { updated: 0, skippedMulti: [] };
+    const tl = editTimeline(doc);
+    const counts = new Map();
+    for (const b of tl.blocks) counts.set(b.id, (counts.get(b.id) || 0) + 1);
+    let updated = 0; const skippedMulti = []; const seenSkip = new Set();
+    for (const b of tl.blocks) {
+      if ((counts.get(b.id) || 0) > 1) { if (!seenSkip.has(b.id)) { seenSkip.add(b.id); skippedMulti.push(b.id); } continue; }
+      if (applyEditTimingToPage(doc, b.eid)) updated++;
+    }
+    return { updated, skippedMulti };
+  }
+  /** Deterministic cache key for captionFrame() so transparent PNG sequence export reuses identical frames. */
+  function captionFrameKey(fr) {
+    if (!fr) return 'EMPTY';
+    return fr.cue.id + '|' + (fr.chunk || 0) + '|' + (fr.cursor ? 1 : 0) + '|' + fr.words.map(w => w.text + ':' + (w.chars ?? 0) + ':' + (w.hl ? 1 : 0) + ':' + Math.round((w.alpha ?? 1) * 100) + ':' + Math.round((w.scale ?? 1) * 100) + ':' + Math.round((w.dy ?? 0) * 10)).join(',');
+  }
+
   // ---------- v4.3: Edit-tab playback (song as master clock) and the clip-audio mixer ----------
   /** What is on screen at each song time in the Edit tab: the active variant's blocks flattened to one picture track.
    *  Inserts / flash-forwards / flashbacks (any non-linear role) play over linear pages; among equals the later start wins.
@@ -1820,7 +1883,7 @@
       // linear pages on the bottom track(s); inserts / flash-forwards / flashbacks on the tracks above, so they play over the base
       const et = editTimeline(doc); const sorted = et.blocks.slice().sort((x, y) => x.start - y.start || x.order - y.order);
       // v5.0: a materialized edit preserves explicit V1, V2, V3... video layers; derived edits keep linear on bottom, overlays above
-      const pg = (b) => (b.speed !== null && b.speed !== undefined ? Object.assign({}, b.page, { speed: b.speed }) : b.page);
+      const pg = (b) => resolveBlockPage(b.page, b);
       const lay = (blocks, from) => { const ends = []; for (const b of blocks) { const d = Math.max(0.01, b.end - b.start); if (!pageVideoSegs(pg(b), d, b.sourceIn).length) continue; let k = ends.findIndex(e => e <= b.start + 1e-3); if (k < 0) { k = ends.length; ends.push(0); } place(tl, pg(b), b.start, d, from + k, undefined, undefined, b.sourceIn); ends[k] = b.end; } return ends.length; };
       if (hasEditBlocks(doc)) {
         const maxT = editTrackCount(doc);
@@ -2075,6 +2138,6 @@
     return out;
   }
 
-  const api = { normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
+  const api = { normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SB = api;
 })(typeof self !== 'undefined' ? self : this);
