@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v4.3';
+  const APP_VERSION = 'v4.4';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -2277,7 +2277,7 @@
     selScene = id; $$('.scene.sel-scene').forEach(n => n.classList.remove('sel-scene'));
     if (id) { selected = null; $$('.card.sel').forEach(c => c.classList.remove('sel')); renderEditor(); const n = document.getElementById('scene-' + id); if (n) n.classList.add('sel-scene'); }
   }
-  const ql = { open: false, id: null, segs: [], seg: -1, t0: 0, raf: 0, token: 0, lastSeek: 0, segTok: 0, embedId: '', embedOn: false, embedT: 0 };
+  const ql = { story: null, open: false, id: null, segs: [], seg: -1, t0: 0, raf: 0, token: 0, lastSeek: 0, segTok: 0, embedId: '', embedOn: false, embedT: 0 };
   /** Page to preview: the selected page, else the first active page of the selected scene/slot (or of the whole board). */
   function qlTarget() {
     if (selected && findPage(selected)) return selected;
@@ -2287,6 +2287,7 @@
   }
   async function qlOpen(id) {
     if (!doc || !id) return; const f = findPage(id); if (!f) return;
+    ql.story = view === 'story' && storyTab && doc.storylines.length && S.storyPages(doc, storyTab).some(x => x.id === id) ? storyTab : null; // v4.4: opened from the Story tab, so arrows follow that storyline
     ql.open = true; $('#qlook').hidden = false; document.body.classList.add('ql-on');
     await qlShow(id);
   }
@@ -2294,10 +2295,11 @@
     const f = findPage(id); if (!f) return; const p = f.page; ql.id = id;
     if (selected !== id) select(id);
     const c = document.querySelector('.card[data-id="' + CSS.escape(id) + '"]'); if (c) c.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const seq = activePages(); const i = seq.findIndex(x => x.id === id);
+    const seq = qlSeq(); let i = seq.findIndex(x => x.id === id); if (i < 0 && !ql.story) { i = seq.findIndex(x => x.id === p.altOf); }
+    const pos = ql.story ? ' · ' + S.storylineById(doc, ql.story).name + ' story ' + (i >= 0 ? (i + 1) + ' / ' + seq.length : '') : '';
     const role = p.role && p.role !== 'linear' ? S.ROLES.find(r => r.id === p.role).label : 'linear';
     const st = (S.STATUSES.find(x => x.id === p.status) || { label: p.status }).label; const sp = S.speedOf(p);
-    $('#qlHead').textContent = 'Page ' + pageNumber(id) + (i >= 0 ? ' / ' + seq.length : ' (inactive alternative)') + (p.code ? ' · code ' + p.code : '') + ' · ' + (Math.round(dur(p) * 100) / 100) + ' s' + (p.start ? ' · ♪ ' + [p.start, p.end].filter(Boolean).join('–') : '') + ' · ' + role + ' · ' + st + (sp !== 1 ? ' · ' + (sp < 0 ? '◀ ' : '') + Math.round(Math.abs(sp) * 100) + '%' : '') + (p.cuts.length ? ' · ' + p.cuts.length + ' cuts' : '') + ' · ' + f.scene.title;
+    $('#qlHead').textContent = 'Page ' + pageNumber(id) + (i >= 0 ? ' / ' + (ql.story ? activePages().length : seq.length) : ' (inactive alternative)') + pos + (p.code ? ' · code ' + p.code : '') + ' · ' + (Math.round(dur(p) * 100) / 100) + ' s' + (p.start ? ' · ♪ ' + [p.start, p.end].filter(Boolean).join('–') : '') + ' · ' + role + ' · ' + st + (sp !== 1 ? ' · ' + (sp < 0 ? '◀ ' : '') + Math.round(Math.abs(sp) * 100) + '%' : '') + (p.cuts.length ? ' · ' + p.cuts.length + ' cuts' : '') + ' · ' + f.scene.title;
     $('#qlTitle').textContent = p.title || '';
     $('#qlLyr').textContent = lyr(p) || '';
     $('#qlDesc').textContent = p.description || ''; $('#qlook .ql-cap').classList.remove('open'); $('#qlMore').textContent = 'more ▾'; $('#qlMore').hidden = !(p.description || lyr(p) || p.title);
@@ -2398,7 +2400,9 @@
     qlRender(false);
     ql.raf = requestAnimationFrame(qlTick);
   }
-  function qlStep(delta) { const seq = activePages(); let i = seq.findIndex(x => x.id === ql.id); if (i < 0) { const f = findPage(ql.id); i = seq.findIndex(x => x.id === (f && f.page.altOf)); } const n = seq[i + delta]; if (n) qlShow(n.id); }
+  /** v4.4: pages the preview steps through: the Story tab's storyline in its displayed (story) order when opened there, else the board (active pages). */
+  function qlSeq() { return ql.story && doc.storylines.some(x => x.id === ql.story) ? S.storyPages(doc, ql.story) : activePages(); }
+  function qlStep(delta) { const seq = qlSeq(); let i = seq.findIndex(x => x.id === ql.id); if (i < 0) { const f = findPage(ql.id); i = seq.findIndex(x => x.id === (f && f.page.altOf)); } const n = seq[i + delta]; if (n) qlShow(n.id); }
   function qlScene(delta) {
     const ad = S.activeDoc(doc); const scs = ad.scenes.filter(x => x.pages.length); const cur = scs.findIndex(x => x.pages.some(q => q.id === ql.id));
     const t = scs[(cur < 0 ? 0 : cur) + delta]; if (t) qlShow(t.pages[0].id);
