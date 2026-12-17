@@ -6,6 +6,8 @@ Storyboard Studio keeps a storyboard in **one plain JSON file** inside the Drive
 - Location: the video's own folder. Media paths are relative to **the folder that holds the storyboard file**.
 - Encoding: UTF-8 JSON, 2-space indent. Upload with MIME type `application/json` and **do not convert** it to a Google Doc.
 
+> **v5.0 (Phase 2 — still `"version": 4`, backward-compatible):** the Edit tab now defaults to **multi-layer video tracks (`V1`, `V2`, `V3`, …)** with `+ Layer` (`edit.tracks`), cross-layer drag (`block.track` changes without touching `page.storyline`), **Magnetic / Free** mode (`edit.mode`: `"magnetic"` or `"free"`), Razor Split (`B`), Slip (`Alt+drag`), Multi-select, Shot/Pool Bin (adding a pooled shot sets `pool: false` only), J/K/L shuttle, I/O range, and 24 fps multi-layer Resolve exports (OTIO now includes caption cues as `YELLOW` timeline markers; EDL adds `* TRACK: V<n>`; CSV adds `track`). Captions add `pop`, `fade`, and `slide` animation presets, per-cue style + Apply to all, Tap-to-time (`T`), word nudging, and `.ass` export. `pages` remain Mirrage's canon library.
+>
 > **v4.5 (app update, still `"version": 4`; four new optional top-level fields: `edit`, `captions`, `beats`, `downbeats`):** the Edit-tab timeline can now be edited (drag, trim, snap), and the board has captions. **`pages` stay the canon library and belong to you.** Timeline edits never write `start`, `end`, `duration`, `lyrics`, prompts, `notes`, `flag`, `comments`, `takes` or any other page field. They live in `edit.blocks`. Fields the app doesn't know (on a page or at the top level, e.g. `motionPrompt`) are now kept on save. The full contract is in **Edit, captions and beats (v4.5)** at the end of this file. In short:
 > - No `edit` (or empty `edit.blocks`) means the timeline follows the board exactly as before: song times plus board order. Lucas's first drag or trim copies that into `edit.blocks`, in the same undo step. **↺ Rebuild from board** deletes `edit` again.
 > - Once `edit.blocks` exists, a page you add is **not** placed automatically. The app offers it as "＋ N new on the board". A page you delete drops its blocks from the edit.
@@ -502,11 +504,14 @@ All four fields are optional top-level fields. The app writes them **only** when
   - `plain`: the whole caption at once.
   - `word`: each word appears at its `start`.
   - `karaoke`: all words shown; sung words turn `highlightColor`.
+  - `pop`: smooth overshoot scale-in on each word's `start`.
+  - `fade`: smooth opacity fade-in on each word's `start`.
+  - `slide`: subtle upward slide-in + fade on each word's `start`.
 - `wordsPerScreen`: `0` = the whole cue at once; N = chunks of N words that advance on word boundaries.
 - `maxLines`: the most recent lines that show.
 - `x`, `y`: 0–1 inside the picture. The `position` presets set `y` to 0.12 / 0.5 / 0.86.
 - `fontSize` is in pixels at 1080p and scales with the frame.
-- Import in the app: `.srt`, `.vtt` (including `<00:01.200>` word times), `.lrc` (including enhanced `<mm:ss.xx>` word tags), and `.json` (Mirrage `{ "cues": [...] }`, Whisper `segments[].words[]`, or ElevenLabs Scribe `words[]`, grouped into cues at sentence ends, pauses over 0.7 s, or 8 words). Export: `.srt`.
+- Import in the app: `.srt`, `.vtt` (including `<00:01.200>` word times), `.lrc` (including enhanced `<mm:ss.xx>` word tags), and `.json` (Mirrage `{ "cues": [...] }`, Whisper `segments[].words[]`, or ElevenLabs Scribe `words[]`, grouped into cues at sentence ends, pauses over 0.7 s, or 8 words). Export: `.srt` and `.ass` (SubStation Alpha with positioning and `\kf` karaoke word timing tags).
 - **To add captions for Lucas**, write `captions.cues` with `start`/`end`/`text`, plus `words` if you have word timings. Leave `defaultStyle` out unless asked; the app fills in the defaults.
 
 ### `beats` / `downbeats`

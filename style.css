@@ -483,3 +483,37 @@ body.ql-on{overflow:hidden}
 .mp4-modal progress{width:100%;height:12px;border-radius:6px;accent-color:#4dabf7}
 .mp4-prog{margin:12px 0 4px}
 .mp4-status{font-size:12.5px;margin-top:4px}
+
+/* v5.0: Phase 2 multi-layer Edit, Shot Bin, I/O range, word-timing bar, tap-to-time */
+.ev-main{display:flex;gap:10px;align-items:flex-start}
+.ev-main .ev-body{flex:1;min-width:0}
+.ev-bin{width:250px;flex:none;border:1px solid var(--line);border-radius:8px;background:#ffffff06;padding:8px;max-height:460px;display:flex;flex-direction:column;gap:6px}
+.ev-bin-head{display:flex;gap:6px;align-items:center}
+.ev-bin-head input{flex:1;min-width:0}
+.ev-bin-list{overflow:auto;display:flex;flex-direction:column;gap:4px}
+.ev-bin-item{display:flex;gap:6px;align-items:center;padding:5px 6px;border-radius:6px;background:#ffffff08;border:1px solid transparent;cursor:grab;font-size:12px}
+.ev-bin-item:hover{border-color:var(--line);background:#ffffff12}
+.ev-bin-item .sw{width:8px;height:8px;border-radius:50%;background:var(--sl,#888);flex:none}
+.ev-bin-item .bi-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-bin-item .bi-add{padding:1px 6px;font-size:11px;flex:none}
+.ev-lane.drop-target{outline:2px dashed #4dabf7;outline-offset:-2px;background:#4dabf718}
+.ev-lane.layer-hidden{opacity:.35}
+.ev-name.layer-hidden{opacity:.5}
+.ev-thide{padding:0 5px;font-size:11px;background:transparent;border:1px solid transparent;cursor:pointer}
+.ev-thide.off{opacity:.4}
+.ev-block.multi-sel{outline:2px solid #4dabf7;outline-offset:1px;z-index:3}
+.ev-block .sl-dot{width:7px;height:7px;border-radius:50%;background:var(--sl,#888);flex:none;border:1px solid #fff8}
+.ev-io{position:absolute;top:0;bottom:0;background:#4dabf733;border-left:2px solid #4dabf7;border-right:2px solid #4dabf7;pointer-events:none;z-index:2}
+.ev-beat{height:5px;border-left:1px solid #ffd43b44}
+.ev-beat.down{height:13px;border-left:2px solid #ffd43bee}
+.ev-snap-opts{display:inline-flex;gap:4px;align-items:center;font-size:11.5px;color:var(--mut)}
+.ev-snap-opts label{display:inline-flex;gap:2px;align-items:center;cursor:pointer}
+.ev-wbar{display:flex;gap:4px;align-items:center;flex-wrap:wrap;width:100%;padding-top:4px;border-top:1px solid #ffffff12}
+.ev-wchip{display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:5px;background:#ffd43b22;border:1px solid #ffd43b55;font-size:11.5px;cursor:pointer;user-select:none}
+.ev-wchip.sel{background:#ffd43b55;border-color:#ffd43b;color:#fff}
+.ev-wchip .wt{font-size:10px;opacity:.75}
+.ev-tap-hud{background:#ffd43b22;border:1px solid #ffd43b;color:#fff6d6;padding:3px 8px;border-radius:6px;font-size:12px;font-weight:600}
+.ev-tools button{padding:3px 8px;font-size:12px}
+.ev-bar{min-height:26px;padding:2px 8px;margin-bottom:4px}
+.ev-monitor{width:min(480px,100%)}
+.ev-top{margin-bottom:5px}
