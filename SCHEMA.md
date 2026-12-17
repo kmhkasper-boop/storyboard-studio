@@ -6,6 +6,11 @@ Storyboard Studio keeps a storyboard in **one plain JSON file** inside the Drive
 - Location: the video's own folder. Media paths are relative to **the folder that holds the storyboard file**.
 - Encoding: UTF-8 JSON, 2-space indent. Upload with MIME type `application/json` and **do not convert** it to a Google Doc.
 
+> **v4.5 (app update, still `"version": 4`; four new optional top-level fields: `edit`, `captions`, `beats`, `downbeats`):** the Edit-tab timeline can now be edited (drag, trim, snap), and the board has captions. **`pages` stay the canon library and belong to you.** Timeline edits never write `start`, `end`, `duration`, `lyrics`, prompts, `notes`, `flag`, `comments`, `takes` or any other page field. They live in `edit.blocks`. Fields the app doesn't know (on a page or at the top level, e.g. `motionPrompt`) are now kept on save. The full contract is in **Edit, captions and beats (v4.5)** at the end of this file. In short:
+> - No `edit` (or empty `edit.blocks`) means the timeline follows the board exactly as before: song times plus board order. Lucas's first drag or trim copies that into `edit.blocks`, in the same undo step. **↺ Rebuild from board** deletes `edit` again.
+> - Once `edit.blocks` exists, a page you add is **not** placed automatically. The app offers it as "＋ N new on the board". A page you delete drops its blocks from the edit.
+> - Keep writing `revision` + `updatedBy` as before. The app re-reads the whole file on an outside change, including these layers.
+>
 > **v4.3 (app update, still `"version": 4`, no new fields):** the Edit tab plays the edit with the song (`audio`) as its clock, showing a waveform, a playhead and mute/solo per lane and per clip. The mixer state and a song file Lucas picks in the app are kept in his browser, not in the file. Set `audio.path` to the song in the project folder if you know it; its 0:00 must be song time 0:00 (the time base of `start`/`end`).
 >
 > **v4.2 (app update, still `"version": 4`, no new fields):** ☰ → **🎞 DaVinci Resolve timelines** exports Edit / Story per storyline / Board / Character / Extras timelines as OTIO + FCPXML 1.10 (video only). It reads `video`, `takes`, `cuts`, `speed`, `start`/`end`, `storyline`, `storyOrder`, `role`, `characters`, `variants`, `status`, `pool`, `lyrics` and the prompts. Nothing new to write. Keep `path` set on clips: clips with only a `driveId` must be relinked by hand in Resolve.
@@ -435,3 +440,75 @@ Example:
 - **Chrome on his Mac, with the folder opened through Google Drive for desktop:** live editing. His saves reach the file within about 2 s, and your changes appear on his board within about 5 s. When both of you change it, the revision check offers him: load yours, save his as a copy (`… (Lucas yyyy-mm-dd-hh-mm).storyboard.json`), or overwrite.
 - **Downloaded folder:** he edits a local copy and uploads it later. The revision tells you whether his copy is older than yours.
 - **Safari or iPhone:** read-only. Save downloads the file.
+
+## Edit, captions and beats (v4.5)
+
+All four fields are optional top-level fields. The app writes them **only** when they hold something, so older files stay byte-identical. Times are **song seconds** (numbers), on the same time base as page `start`/`end`.
+
+### `edit`: the timeline as its own layer
+
+```json
+"edit": {
+  "mode": "magnetic",
+  "blocks": [
+    { "id": "e_001", "pageId": "p_bp_01", "takeId": "", "track": 1, "start": 0, "duration": 3,
+      "sourceIn": 0, "speed": null, "locked": false, "anchor": "", "enabled": true, "note": "" }
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `id` | unique block id (`e_001` …). One page can be in the edit several times (`×2`). |
+| `pageId` | the page whose picture plays. Blocks pointing at a missing page are ignored. |
+| `takeId` | reserved (a specific take). Today the page's picture is used, as on the board. |
+| `track` | 1 = base picture; 2+ = over it (inserts / flash-forwards / flashbacks start on 2). The higher track wins on screen and in the Resolve export. |
+| `start`, `duration` | where it sits on the song timeline and for how long (≥ 1 frame). |
+| `sourceIn` | seconds into the page's own picture (0 = from the page's first frame: its clip from `video.in`, or its first cut). A left trim moves `start` and `sourceIn` together. The Resolve export applies it. |
+| `speed` | `null` = the page's `speed`; a number overrides it for this block only. |
+| `locked` | `true` = it can't be moved or trimmed, and magnetic pushes skip it. |
+| `enabled` | `false` = left out of the edit (kept in the file). |
+| `anchor`, `note` | free text (reserved / notes). |
+
+- The app **always writes `locked` and `enabled`, even when `false`**. It doesn't write empty strings or `null`.
+- **Derived edit** (no blocks): one block per page that isn't `cut` or `pool`, using the active variant, in board order. The block sits at the page's song time, or after the previous page by duration. `track` is 1 for `linear` and 2 for other roles. The app writes this copy on the first timeline edit.
+- **Magnetic mode:** inside one lane (storyline + track), moving or lengthening a clip pushes the later unlocked clips right. Shortening never pulls anything. A clip dropped on the first half of another goes before it; dropped on the second half, it goes after.
+- **The board shows edit usage without storing it.** Each card gets a badge such as "In edit · 0:52 · 2.7s · ×2 · trimmed", and the drawer has an "In edit" row. Both are computed from `edit` (`editUsageByPage`) and never written to pages.
+- **You may write `edit` yourself**, for example to propose a cut. Keep the ids unique and the `pageId`s real. Leave it out to let the board drive the timeline.
+
+### `captions`
+
+```json
+"captions": {
+  "enabled": true,
+  "defaultStyle": { "animation": "typewriter", "position": "bottom", "x": 0.5, "y": 0.86,
+    "fontFamily": "Special Elite, Courier Prime, ui-monospace, monospace", "fontSize": 64,
+    "color": "#f4efe6", "highlightColor": "#ffd43b", "outline": { "width": 0, "color": "#000000" },
+    "shadow": { "blur": 8, "color": "rgba(0,0,0,0.65)" }, "wordsPerScreen": 0, "maxLines": 2,
+    "align": "center", "cursor": false, "letterSpacing": 0 },
+  "cues": [
+    { "id": "c_001", "start": 12.4, "end": 15.0, "text": "I wrote you in the margins",
+      "words": [{ "text": "I", "start": 12.4, "end": 12.55 }, { "text": "wrote", "start": 12.6, "end": 12.95 }],
+      "style": {}, "hold": 0.4 }
+  ]
+}
+```
+
+- `cues` are sorted by `start`. `text` is what shows. `words[]` (optional) are the timings the animation follows.
+- `hold` (default 0.4 s; `0` is kept) keeps the cue up after `end` until the next cue starts.
+- `style` overrides only the fields it sets (e.g. `{ "color": "#ff0000", "cursor": false }`). `false` is kept on save: `enabled`, `defaultStyle.cursor` and cue `style.cursor`.
+- `animation`:
+  - `typewriter` (default): the letters of each word appear across that word's own `start`–`end`, so pauses between words hold. Without `words[]`, letters are spread over the cue. Only the letters show: no box, no cursor unless `cursor: true`.
+  - `plain`: the whole caption at once.
+  - `word`: each word appears at its `start`.
+  - `karaoke`: all words shown; sung words turn `highlightColor`.
+- `wordsPerScreen`: `0` = the whole cue at once; N = chunks of N words that advance on word boundaries.
+- `maxLines`: the most recent lines that show.
+- `x`, `y`: 0–1 inside the picture. The `position` presets set `y` to 0.12 / 0.5 / 0.86.
+- `fontSize` is in pixels at 1080p and scales with the frame.
+- Import in the app: `.srt`, `.vtt` (including `<00:01.200>` word times), `.lrc` (including enhanced `<mm:ss.xx>` word tags), and `.json` (Mirrage `{ "cues": [...] }`, Whisper `segments[].words[]`, or ElevenLabs Scribe `words[]`, grouped into cues at sentence ends, pauses over 0.7 s, or 8 words). Export: `.srt`.
+- **To add captions for Lucas**, write `captions.cues` with `start`/`end`/`text`, plus `words` if you have word timings. Leave `defaultStyle` out unless asked; the app fills in the defaults.
+
+### `beats` / `downbeats`
+
+`"beats": [0.52, 1.04, …]`, `"downbeats": [0.52, 2.6, …]`: numbers in song seconds, kept sorted. Timeline drags snap to them (and to clip edges and the playhead), and the ruler shows them. Write them if you have a beat grid for the song.

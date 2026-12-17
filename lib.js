@@ -299,6 +299,7 @@
     return o;
   }
 
+  const PAGE_ALIASES = new Set(['lyric', 'dialogue', 'clipPrompt', 'action', 'timecode', 'shots']);
   function normPage(p) {
     p = p && typeof p === 'object' ? p : {};
     const out = { id: p.id ? String(p.id) : uid('p') };
@@ -332,6 +333,8 @@
     out.comments = Array.isArray(p.comments) ? p.comments.filter(c => c && c.text).map(c => ({
       id: c.id ? String(c.id) : uid('c'), by: String(c.by || ''), at: String(c.at || ''), text: String(c.text), done: !!c.done, replyTo: c.replyTo ? String(c.replyTo) : ''
     })) : [];
+    // v4.5: keep any field this app doesn't know (Mirrage's own page fields survive a round trip untouched)
+    for (const k of Object.keys(p)) if (!(k in out) && !PAGE_ALIASES.has(k) && p[k] !== undefined) out[k] = JSON.parse(JSON.stringify(p[k]));
     return out;
   }
 
@@ -386,6 +389,12 @@
       revision: Number.isInteger(+d.revision) && +d.revision > 0 ? +d.revision : 0,
       scenes: scenes.map(normScene)
     };
+    // v4.5: the edit as its own layer, captions, beat grid (all optional; pages stay the canon)
+    if (d.edit && typeof d.edit === 'object') { const e = normEdit(d.edit); if (e.blocks.length || d.edit.mode) out.edit = e; }
+    if (d.captions && typeof d.captions === 'object') out.captions = normCaptions(d.captions);
+    { const b = normBeats(d.beats); if (b.length) out.beats = b; const db = normBeats(d.downbeats); if (db.length) out.downbeats = db; }
+    // v4.5: unknown top-level fields pass through untouched
+    for (const k of Object.keys(d)) if (!(k in out) && !['pages', 'shots', 'beats', 'downbeats', 'edit', 'captions'].includes(k) && d[k] !== undefined) out[k] = JSON.parse(JSON.stringify(d[k]));
     // unique ids (Mirrage may copy-paste a page and forget to change its id)
     const seen = new Set();
     for (const s of out.scenes) {
@@ -422,9 +431,19 @@
     };
     const pre = JSON.parse(JSON.stringify(doc));
     for (const s of pre.scenes || []) { s.characters = (s.characters || []).map(castRefOut); for (const p of s.pages || []) p.characters = (p.characters || []).map(castRefOut); }
-    const d = clean(pre);
+    // v4.5: edit / captions keep their false values (locked:false, enabled:false, cursor:false); empty layers are left out
+    const keepFalse = (o) => {
+      if (Array.isArray(o)) return o.map(keepFalse);
+      if (o && typeof o === 'object') { const r = {}; for (const [k, v] of Object.entries(o)) { if (v === '' || v === null || v === undefined) continue; if (Array.isArray(v) && !v.length && k !== 'blocks' && k !== 'cues') continue; if (k === 'style' && v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length) continue; r[k] = keepFalse(v); } return r; }
+      return o;
+    };
+    const layers = {};
+    if (pre.edit && Array.isArray(pre.edit.blocks) && pre.edit.blocks.length) layers.edit = keepFalse(pre.edit);
+    if (pre.captions && ((pre.captions.cues || []).length || pre.captions.enabled === false || JSON.stringify(normCaptionStyle(pre.captions.defaultStyle, true)) !== JSON.stringify(defaultCaptionStyle()))) layers.captions = keepFalse(pre.captions);
+    delete pre.edit; delete pre.captions;
+    const d = clean(pre); Object.assign(d, layers);
     // keep the header fields first for humans/Mirrage
-    const order = ['format', 'version', 'revision', 'title', 'project', 'updated', 'updatedBy', 'aspect', 'defaultDuration', 'driveFolderId', 'audio', 'audioOffset', 'fps', 'activeVariant', 'variants', 'storylines', 'characters', 'songLyrics', 'notes', 'scenes'];
+    const order = ['format', 'version', 'revision', 'title', 'project', 'updated', 'updatedBy', 'aspect', 'defaultDuration', 'driveFolderId', 'audio', 'audioOffset', 'fps', 'activeVariant', 'variants', 'storylines', 'characters', 'songLyrics', 'notes', 'beats', 'downbeats', 'edit', 'captions', 'scenes'];
     const out = {};
     for (const k of order) if (k in d) out[k] = d[k];
     for (const k of Object.keys(d)) if (!(k in out)) out[k] = d[k];
@@ -1214,14 +1233,21 @@
   /** The woven edit on the song timeline: one block per used page (song start/end; pages without times follow the previous block by duration),
    *  song gaps where no storyline has a shot, and the points where the edit switches storyline. */
   function editTimeline(doc) {
-    const ad = activeDoc(doc); const blocks = []; const cover = []; let cursor = null; let order = 0;
-    for (const s of ad.scenes) for (const p of s.pages) {
+    const ad = activeDoc(doc); const blocks = []; const cover = []; let order = 0;
+    const where = new Map(); for (const s of ad.scenes) for (const p of s.pages) where.set(p.id, { p, s });
+    for (const s of ad.scenes) for (const p of s.pages) { // bridged status-cut pages still cover their song time
       const a0 = parseTime(p.start), b0 = parseTime(p.end);
-      if (p.status === 'cut' || p.pool) { if (p.status === 'cut' && p.bridged && a0 !== null && b0 !== null && b0 > a0) cover.push([a0, b0]); continue; }
-      const d = pageDuration(p, doc); const timed = a0 !== null;
-      const a = timed ? a0 : (cursor === null ? 0 : cursor); const b = b0 !== null && b0 > a ? b0 : a + d;
-      blocks.push({ id: p.id, page: p, sceneId: s.id, storyline: storylineOf(doc, p), start: a, end: b, timed, order: order++ });
-      cover.push([a, b]); cursor = b;
+      if (p.status === 'cut' && p.bridged && a0 !== null && b0 !== null && b0 > a0) cover.push([a0, b0]);
+    }
+    // v4.5: one block per edit block (doc.edit.blocks once Lucas has edited the timeline, else derived from the board as in v4.4)
+    const materialized = hasEditBlocks(doc);
+    const src = materialized ? doc.edit.blocks.filter(e => e.enabled !== false && where.has(e.pageId)) : deriveEditBlocks(doc);
+    for (const e of src) {
+      const { p, s } = where.get(e.pageId) || {}; if (!p) continue;
+      const a = e.start, b = e.start + Math.max(0, e.duration);
+      blocks.push({ id: p.id, eid: e.id, page: p, sceneId: s.id, storyline: storylineOf(doc, p), start: a, end: b, timed: materialized ? true : e.timed !== false,
+        order: order++, track: e.track || 1, sourceIn: e.sourceIn || 0, speed: e.speed !== null && e.speed !== undefined ? e.speed : null, locked: !!e.locked, edit: materialized ? e : null });
+      cover.push([a, b]);
     }
     const start = blocks.length ? Math.min(...blocks.map(x => x.start)) : 0, end = blocks.length ? Math.max(...blocks.map(x => x.end)) : 0;
     cover.sort((x, y) => x[0] - y[0]); const gaps = []; let reach = start;
@@ -1232,6 +1258,227 @@
     return { blocks, gaps, switches, lanes, start, end };
   }
   function allPages(doc) { const r = []; for (const s of doc.scenes) for (const p of s.pages) r.push(p); return r; }
+  // ---------- v4.5: edit blocks (the timeline as its own layer), captions, beats ----------
+  const EDIT_MODES = ['magnetic', 'free'];
+  const fin = (x) => { const n = typeof x === 'string' && x.trim() !== '' ? +x : x; return typeof n === 'number' && isFinite(n) ? n : null; };
+  /** edit: { mode, blocks:[{ id, pageId, takeId, track, start, duration, sourceIn, speed, locked, anchor, enabled, note }] }.
+   *  sourceIn = seconds into the page's own picture (0 = the page as set on the board: its clip from video.in, its cuts from the first). */
+  function normEdit(e) {
+    e = e && typeof e === 'object' ? e : {};
+    const seen = new Set(); let n = 0;
+    const blocks = (Array.isArray(e.blocks) ? e.blocks : []).filter(b => b && typeof b === 'object' && b.pageId).map(b => {
+      let id = b.id ? String(b.id) : ''; while (!id || seen.has(id)) id = 'e_' + String(++n).padStart(3, '0'); seen.add(id);
+      const st = fin(b.start), du = fin(b.duration), si = fin(b.sourceIn), sp = fin(b.speed), tr = fin(b.track);
+      return { id, pageId: String(b.pageId), takeId: b.takeId ? String(b.takeId) : '', track: tr !== null && tr >= 1 ? Math.round(tr) : 1,
+        start: st !== null ? Math.max(0, st) : 0, duration: du !== null && du > 0 ? du : 1, sourceIn: si !== null && si > 0 ? si : 0,
+        speed: sp !== null && sp !== 0 ? sp : null, locked: b.locked === true, anchor: b.anchor ? String(b.anchor) : '', enabled: b.enabled !== false, note: b.note ? String(b.note) : '' };
+    });
+    return { mode: EDIT_MODES.includes(e.mode) ? e.mode : 'magnetic', blocks };
+  }
+  const CAPTION_ANIMS = ['typewriter', 'plain', 'word', 'karaoke'];
+  const CAPTION_FONTS = ['Special Elite, Courier Prime, ui-monospace, monospace', 'Courier Prime, Courier New, ui-monospace, monospace', 'Georgia, Times New Roman, serif', 'Inter, Helvetica Neue, Arial, sans-serif', 'Impact, Arial Black, sans-serif'];
+  function defaultCaptionStyle() {
+    return { animation: 'typewriter', position: 'bottom', x: 0.5, y: 0.86, fontFamily: CAPTION_FONTS[0], fontSize: 64, color: '#f4efe6', highlightColor: '#ffd43b',
+      outline: { width: 0, color: '#000000' }, shadow: { blur: 8, color: 'rgba(0,0,0,0.65)' }, wordsPerScreen: 0, maxLines: 2, align: 'center', cursor: false, letterSpacing: 0 };
+  }
+  /** Style fields that are set (a cue's style overrides only what it sets). full=true fills every field from the defaults. */
+  function normCaptionStyle(s, full) {
+    s = s && typeof s === 'object' ? s : {}; const d = defaultCaptionStyle(); const o = {};
+    const put = (k, v) => { if (v !== undefined) o[k] = v; };
+    put('animation', CAPTION_ANIMS.includes(s.animation) ? s.animation : undefined);
+    put('position', ['top', 'middle', 'bottom'].includes(s.position) ? s.position : undefined);
+    for (const k of ['x', 'y']) { const v = fin(s[k]); put(k, v !== null ? Math.min(1, Math.max(0, v)) : undefined); }
+    put('fontFamily', s.fontFamily ? String(s.fontFamily) : undefined);
+    { const v = fin(s.fontSize); put('fontSize', v !== null && v > 0 ? v : undefined); }
+    for (const k of ['color', 'highlightColor']) put(k, s[k] ? String(s[k]) : undefined);
+    if (s.outline && typeof s.outline === 'object') { const w = fin(s.outline.width); put('outline', { width: w !== null && w > 0 ? w : 0, color: s.outline.color ? String(s.outline.color) : d.outline.color }); }
+    if (s.shadow && typeof s.shadow === 'object') { const b = fin(s.shadow.blur); put('shadow', { blur: b !== null && b > 0 ? b : 0, color: s.shadow.color ? String(s.shadow.color) : d.shadow.color }); }
+    { const v = fin(s.wordsPerScreen); put('wordsPerScreen', v !== null && v >= 0 ? Math.round(v) : undefined); }
+    { const v = fin(s.maxLines); put('maxLines', v !== null && v >= 1 ? Math.round(v) : undefined); }
+    put('align', ['left', 'center', 'right'].includes(s.align) ? s.align : undefined);
+    if (typeof s.cursor === 'boolean') o.cursor = s.cursor;
+    { const v = fin(s.letterSpacing); put('letterSpacing', v !== null ? v : undefined); }
+    return full ? Object.assign(d, o) : o;
+  }
+  function normWords(ws) {
+    return (Array.isArray(ws) ? ws : []).map(w => (w && typeof w === 'object' ? { text: String(w.text !== undefined ? w.text : w.word !== undefined ? w.word : '').trim(), start: fin(w.start), end: fin(w.end) } : null))
+      .filter(w => w && w.text && w.start !== null).map(w => ({ text: w.text, start: w.start, end: w.end !== null && w.end >= w.start ? w.end : w.start })).sort((a, b) => a.start - b.start);
+  }
+  /** captions: { enabled, defaultStyle, cues:[{ id, start, end, text, words:[{text,start,end}], style:{}, hold }] } (cues sorted by start). */
+  function normCaptions(c) {
+    c = c && typeof c === 'object' ? c : {}; const seen = new Set(); let n = 0;
+    const cues = (Array.isArray(c.cues) ? c.cues : []).filter(q => q && typeof q === 'object').map(q => {
+      let id = q.id ? String(q.id) : ''; while (!id || seen.has(id)) id = 'c_' + String(++n).padStart(3, '0'); seen.add(id);
+      const words = normWords(q.words); let st = fin(q.start), en = fin(q.end);
+      if (st === null) st = words.length ? words[0].start : 0; if (en === null || en < st) en = words.length ? Math.max(st, words[words.length - 1].end) : st + 2;
+      const text = q.text !== undefined && q.text !== null && String(q.text).trim() ? String(q.text) : words.map(w => w.text).join(' ');
+      const h = fin(q.hold);
+      return { id, start: st, end: en, text, words, style: normCaptionStyle(q.style, false), hold: h !== null && h >= 0 ? h : 0.4 }; // hold: seconds the cue stays up after its end (default 0.4; cut short by the next cue)
+    }).filter(q => q.text.trim()).sort((a, b) => a.start - b.start);
+    return { enabled: c.enabled !== false, defaultStyle: normCaptionStyle(c.defaultStyle, true), cues };
+  }
+  const normBeats = (a) => (Array.isArray(a) ? a.map(fin).filter(x => x !== null && x >= 0).sort((x, y) => x - y) : []);
+  /** The edit as blocks: doc.edit.blocks when Lucas has edited the timeline, else derived from the pages (v4.4 behaviour). */
+  function deriveEditBlocks(doc) {
+    const ad = activeDoc(doc); const out = []; let cursor = null; let n = 0;
+    for (const s of ad.scenes) for (const p of s.pages) {
+      if (p.status === 'cut' || p.pool) continue;
+      const a0 = parseTime(p.start), b0 = parseTime(p.end); const d = pageDuration(p, doc);
+      const a = a0 !== null ? a0 : (cursor === null ? 0 : cursor); const b = b0 !== null && b0 > a ? b0 : a + d;
+      out.push({ id: 'e_' + String(++n).padStart(3, '0'), pageId: p.id, takeId: '', track: (p.role || 'linear') === 'linear' ? 1 : 2, start: a, duration: b - a, sourceIn: 0, speed: null, locked: false, anchor: '', enabled: true, note: '', timed: a0 !== null });
+      cursor = b;
+    }
+    return out;
+  }
+  function hasEditBlocks(doc) { return !!(doc.edit && Array.isArray(doc.edit.blocks) && doc.edit.blocks.length); }
+  /** Make doc.edit.blocks real (first timeline edit): a copy of the derived edit. Returns the blocks. */
+  function materializeEdit(doc) {
+    if (hasEditBlocks(doc)) return doc.edit.blocks;
+    doc.edit = { mode: (doc.edit && doc.edit.mode) || 'magnetic', blocks: deriveEditBlocks(doc).map(b => { const c = Object.assign({}, b, { start: r3(b.start), duration: r3(b.duration) }); delete c.timed; return c; }) };
+    return doc.edit.blocks;
+  }
+  /** pageId → { count, firstStart, totalDuration, trimmed, blocks:[block ids] } for pages in the edit (derived, never stored). */
+  function editUsageByPage(doc) {
+    const fps = doc.fps || 24; const out = {}; const byId = new Map(allPages(doc).map(p => [p.id, p]));
+    const blocks = hasEditBlocks(doc) ? doc.edit.blocks.filter(b => b.enabled !== false) : deriveEditBlocks(doc);
+    for (const b of blocks) {
+      const p = byId.get(b.pageId); if (!p) continue;
+      const u = out[b.pageId] || (out[b.pageId] = { count: 0, firstStart: Infinity, totalDuration: 0, trimmed: false, blocks: [] });
+      u.count++; u.firstStart = Math.min(u.firstStart, b.start); u.totalDuration = r3(u.totalDuration + b.duration); u.blocks.push(b.id);
+      const pd = parseTime(p.start) !== null && parseTime(p.end) !== null && parseTime(p.end) > parseTime(p.start) ? parseTime(p.end) - parseTime(p.start) : pageDuration(p, doc);
+      if ((b.sourceIn || 0) > 1e-6 || Math.abs(b.duration - pd) > 1 / fps + 1e-6 || (b.speed !== null && b.speed !== undefined && b.speed !== speedOf(p))) u.trimmed = true;
+    }
+    return out;
+  }
+  // ---------- captions engine ----------
+  function cueWords(q) {
+    if (q.words && q.words.length) return q.words;
+    const toks = String(q.text || '').split(/\s+/).filter(Boolean); const total = toks.reduce((a, w) => a + w.length, 0) || 1; const span = Math.max(0.001, q.end - q.start);
+    let t = q.start; return toks.map(w => { const d = span * w.length / total; const r = { text: w, start: t, end: t + d }; t += d; return r; });
+  }
+  function mergeStyle(a, b) { const o = Object.assign({}, a, b || {}); for (const k of ['outline', 'shadow']) if (b && b[k]) o[k] = Object.assign({}, a[k], b[k]); return o; }
+  /** What the captions show at song time t (pure). null = nothing. Else { cue, chunk, style, words:[{ text, chars, hl }], done, cursor }.
+   *  A cue shows from start until end + hold (cut short by the next cue). wordsPerScreen N>0 shows N words at a time.
+   *  typewriter: letters appear one by one across each word's own [start,end] (pauses between words hold); word: whole words at word.start;
+   *  karaoke: every word shown, sung ones (start <= t) highlighted; plain: all at once. */
+  function captionFrame(captions, t) {
+    if (!captions || captions.enabled === false || !Array.isArray(captions.cues) || !captions.cues.length) return null;
+    const cues = captions.cues; let qi = -1;
+    for (let i = 0; i < cues.length; i++) {
+      const q = cues[i]; const next = cues[i + 1]; const until = Math.min(q.end + (q.hold || 0), next ? Math.max(next.start, q.end) : Infinity);
+      if (t >= q.start && t < until) qi = i;
+    }
+    if (qi < 0) return null;
+    const q = cues[qi]; const style = mergeStyle(captions.defaultStyle || defaultCaptionStyle(), q.style); const all = cueWords(q);
+    let words = all, chunk = 0; const N = style.wordsPerScreen || 0;
+    if (N > 0 && all.length > N) {
+      const chunks = []; for (let i = 0; i < all.length; i += N) chunks.push(all.slice(i, i + N));
+      chunk = 0; for (let i = 1; i < chunks.length; i++) if (t >= chunks[i][0].start) chunk = i;
+      words = chunks[chunk];
+    }
+    const anim = style.animation || 'typewriter'; let done = true;
+    const out = words.map(w => {
+      const len = w.text.length; let chars = len, hl = false;
+      if (anim === 'typewriter') {
+        if (t < w.start) chars = 0; else if (t >= w.end || w.end <= w.start) chars = len; else chars = Math.min(len, Math.floor(len * (t - w.start) / (w.end - w.start)) + 1);
+      } else if (anim === 'word') chars = t >= w.start ? len : 0;
+      else if (anim === 'karaoke') hl = t >= w.start;
+      if (chars < len) done = false;
+      return { text: w.text, chars, hl, start: w.start, end: w.end };
+    });
+    return { cue: q, chunk, style, words: out, done, cursor: !!style.cursor && anim === 'typewriter' && !done };
+  }
+  // ---------- caption import / export ----------
+  function tcSec(s) { const m = String(s).trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$/); if (!m) return null; return (+m[1] || 0) * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +('0.' + m[4].padEnd(3, '0')) : 0); }
+  const stripTags = (s) => String(s).replace(/<[^>]*>/g, '').replace(/\{\\[^}]*\}/g, '');
+  /** SRT and WebVTT → cues. VTT inline word times (<00:00:01.200>) become words[]. */
+  function parseSRT(text) {
+    const lines = String(text || '').replace(/\r/g, '').replace(/^\uFEFF/, '').split('\n'); const cues = []; let i = 0;
+    while (i < lines.length) {
+      const m = lines[i].match(/((?:\d+:)?\d{1,2}:\d{1,2}(?:[.,]\d{1,3})?)\s*-->\s*((?:\d+:)?\d{1,2}:\d{1,2}(?:[.,]\d{1,3})?)/);
+      if (!m) { i++; continue; }
+      const start = tcSec(m[1]), end = tcSec(m[2]); i++; const body = [];
+      while (i < lines.length && lines[i].trim() !== '') body.push(lines[i++]);
+      const raw = body.join('\n'); const words = [];
+      if (/<\d+:\d/.test(raw)) { // VTT karaoke timestamps
+        const parts = raw.replace(/\n/g, ' ').split(/<((?:\d+:)?\d{1,2}:\d{1,2}[.,]\d{1,3})>/); let t = start;
+        for (let k = 0; k < parts.length; k++) { if (k % 2) { t = tcSec(parts[k]); continue; } for (const w of stripTags(parts[k]).split(/\s+/).filter(Boolean)) words.push({ text: w, start: t, end: null }); }
+        words.forEach((w, k) => { w.end = k + 1 < words.length ? Math.max(w.start, words[k + 1].start) : end; });
+      }
+      const txt = stripTags(raw).replace(/\s*\n\s*/g, ' ').trim(); if (txt && start !== null && end !== null) cues.push({ start, end, text: txt, words });
+    }
+    return normCaptions({ cues }).cues;
+  }
+  /** LRC (and enhanced LRC with <mm:ss.xx> word tags) → cues. A line ends where the next starts (last: +4 s or its last word). */
+  function parseLRC(text) {
+    const rows = []; let offset = 0;
+    for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+      const off = line.match(/^\[offset:\s*([+-]?\d+)\]/i); if (off) { offset = +off[1] / 1000; continue; }
+      const tags = []; let rest = line; let m;
+      while ((m = rest.match(/^\s*\[(\d+:\d{1,2}(?:[.:]\d{1,3})?)\]/))) { { const q = m[1].split(':'); tags.push(tcSec(q.length > 2 ? q[0] + ':' + q[1] + '.' + q[2] : m[1])); } rest = rest.slice(m[0].length); }
+      if (!tags.length) continue;
+      for (const t of tags) if (t !== null) rows.push({ t: t + offset, body: rest });
+    }
+    rows.sort((a, b) => a.t - b.t); const cues = [];
+    rows.forEach((r, i) => {
+      const next = rows[i + 1]; const words = [];
+      if (/<\d+:\d/.test(r.body)) {
+        const parts = r.body.split(/<(\d+:\d{1,2}(?:\.\d{1,3})?)>/); let t = r.t;
+        for (let k = 0; k < parts.length; k++) { if (k % 2) { t = tcSec(parts[k]) + offset; continue; } for (const w of parts[k].split(/\s+/).filter(Boolean)) words.push({ text: w, start: t, end: null }); }
+      }
+      const txt = r.body.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); if (!txt) return;
+      const lastWord = words.length ? words[words.length - 1].start : r.t;
+      const end = next ? Math.max(next.t, r.t) : Math.max(r.t + 4, lastWord + 0.8);
+      words.forEach((w, k) => { w.end = k + 1 < words.length ? Math.max(w.start, words[k + 1].start) : Math.min(end, Math.max(w.start + 0.6, w.start)); });
+      cues.push({ start: r.t, end, text: txt, words });
+    });
+    return normCaptions({ cues }).cues;
+  }
+  /** Group timed words into cues: a new cue after a sentence end, a pause > gap s, or maxWords words. */
+  function wordsToCues(words, opts) {
+    opts = opts || {}; const gap = opts.gap || 0.7, maxWords = opts.maxWords || 8; const cues = []; let cur = null;
+    for (const w of words) {
+      if (cur && (w.start - cur.words[cur.words.length - 1].end > gap || cur.words.length >= maxWords || /[.!?…]["”’)]*$/.test(cur.words[cur.words.length - 1].text))) { cues.push(cur); cur = null; }
+      if (!cur) cur = { words: [] }; cur.words.push(w);
+    }
+    if (cur) cues.push(cur);
+    return cues.map(c => ({ start: c.words[0].start, end: c.words[c.words.length - 1].end, text: c.words.map(w => w.text).join(' '), words: c.words }));
+  }
+  /** JSON: Mirrage { cues } / { captions:{cues} } / [cues], Whisper { segments:[{start,end,text,words:[{word,start,end}]}] },
+   *  ElevenLabs Scribe { words:[{ text, start, end, type }] } or a bare words array. */
+  function parseCaptionJSON(input) {
+    let j = input; if (typeof j === 'string') j = JSON.parse(j);
+    if (j && j.captions && Array.isArray(j.captions.cues)) j = j.captions;
+    if (j && Array.isArray(j.cues)) return normCaptions({ cues: j.cues }).cues;
+    if (Array.isArray(j) && j.length && j[0] && (j[0].text !== undefined || j[0].words) && j[0].end !== undefined && !(j[0].type)) {
+      if (j.every(x => x && (x.word !== undefined || (x.text && !/\s/.test(String(x.text).trim()))) && !x.words) && j.length > 1 && j.every(x => x.start !== undefined)) return normCaptions({ cues: wordsToCues(normWords(j)) }).cues;
+      return normCaptions({ cues: j }).cues;
+    }
+    if (j && Array.isArray(j.segments)) return normCaptions({ cues: j.segments.map(s => ({ start: s.start, end: s.end, text: String(s.text || '').trim(), words: s.words })) }).cues;
+    const ws = Array.isArray(j && j.words) ? j.words : Array.isArray(j) ? j : null;
+    if (ws) return normCaptions({ cues: wordsToCues(normWords(ws.filter(w => w && (!w.type || w.type === 'word')))) }).cues;
+    throw new Error('No captions found (expected cues, segments or words)');
+  }
+  function srtTime(s) { s = Math.max(0, s); const ms = Math.round(s * 1000); const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + ',' + String(ms % 1000).padStart(3, '0'); }
+  function exportSRT(captions) { return normCaptions(captions).cues.map((q, i) => (i + 1) + '\n' + srtTime(q.start) + ' --> ' + srtTime(q.end) + '\n' + q.text + '\n').join('\n'); }
+  /** Edge snapping: nearest candidate within tol (seconds), else t. */
+  function snapTime(t, candidates, tol) { let best = t, bd = tol; for (const c of candidates || []) { const d = Math.abs(c - t); if (d <= bd) { bd = d; best = c; } } return best; }
+  /** Magnetic mode: no overlaps inside one lane (laneOf). A moved block (opts.move) that lands on a block goes before it (first half) or after it;
+   *  later unlocked blocks are pushed right; locked ones stay put. Shortening never pulls anything. */
+  function rippleLane(blocks, laneOf, id, opts) {
+    const me = blocks.find(b => b.id === id); if (!me) return; const lane = laneOf(me);
+    const row = blocks.filter(b => b !== me && laneOf(b) === lane && b.enabled !== false).sort((a, b) => a.start - b.start);
+    if (opts && opts.move) for (const b of row) if (b.start <= me.start + 1e-6 && b.start + b.duration > me.start + 1e-6) {
+      // dropped on the first half of a block = insert before it (it gets pushed); on the second half (or a locked one) = after it
+      me.start = r3(!b.locked && me.start < b.start + b.duration / 2 ? b.start : b.start + b.duration);
+    }
+    let reach = me.start + me.duration;
+    for (const b of row) {
+      if (b.start < me.start - 1e-6 || (b.start <= me.start + 1e-6 && b.start + b.duration <= me.start + 1e-6)) continue;
+      if (!b.locked && b.start < reach - 1e-6) b.start = r3(reach);
+      reach = Math.max(reach, b.start + b.duration);
+    }
+  }
   // ---------- v4.3: Edit-tab playback (song as master clock) and the clip-audio mixer ----------
   /** What is on screen at each song time in the Edit tab: the active variant's blocks flattened to one picture track.
    *  Inserts / flash-forwards / flashbacks (any non-linear role) play over linear pages; among equals the later start wins.
@@ -1240,7 +1487,7 @@
   function editProgram(doc, opts) {
     opts = opts || {}; const hidden = opts.hidden instanceof Set ? opts.hidden : new Set(opts.hidden || []);
     const tl = editTimeline(doc); const blocks = tl.blocks.filter(b => !hidden.has(b.storyline) && b.end > b.start);
-    const rank = (b) => ((b.page.role || 'linear') === 'linear' ? 0 : 1);
+    const rank = (b) => (b.edit ? b.track - 1 : ((b.page.role || 'linear') === 'linear' ? 0 : 1)); // v4.5: higher track wins once the edit is materialized
     const cuts = [...new Set(blocks.flatMap(b => [b.start, b.end]))].sort((a, b) => a - b); const raw = [];
     for (let i = 0; i + 1 < cuts.length; i++) {
       const a = cuts[i], z = cuts[i + 1]; if (z - a < 1e-6) continue; const mid = (a + z) / 2;
@@ -1326,7 +1573,18 @@
   const sanitizeName = (s) => String(s || '').replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Timeline';
   /** The clip(s) a page plays, as segments of record time: cuts loop to fill the page (like Play); else the page video or the picked take.
    *  Segments whose media is a still become holes (video only). Returns [] when the page has no video at all. */
-  function pageVideoSegs(p, d) {
+  function pageVideoSegs(p, d, off) {
+    off = off > 0 ? off : 0;
+    if (off) { // v4.5: an edit block that starts sourceIn seconds into the page: lay out page time [off, off+d] and shift it back
+      const full = pageVideoSegs(p, off + d); const out = [];
+      for (const sg of full) {
+        const a = Math.max(sg.t, off), z = Math.min(sg.t + sg.dur, off + d); if (z - a < 1e-6) continue;
+        const cut = Object.assign({}, sg, { t: a - off, dur: z - a });
+        if (!sg.hole) { const into = a - sg.t; cut.srcIn = sg.speed < 0 ? Math.max(0, sg.srcIn + (sg.dur - into - (z - a)) * Math.abs(sg.speed)) : sg.srcIn + into * sg.speed; }
+        out.push(cut);
+      }
+      return out;
+    }
     const sp = speedOf(p);
     const srcOf = (m, dd, sv) => { const a = m && m.in !== undefined ? m.in : 0; const len = dd * Math.abs(sv); return sv < 0 && m && m.out !== undefined ? Math.max(0, m.out - len) : a; };
     if (p.cuts && p.cuts.length) {
@@ -1376,8 +1634,8 @@
     const pageName = (p) => 'Page ' + (labels.get(p.id) || '?') + (p.code ? ' · ' + p.code : '') + (p.title ? ' · ' + p.title : '');
     const tls = [];
     /** Lay a page's segments into lane `lane` at record time `at`. Returns true if it had video. */
-    function place(tl, p, at, d, lane, extra, nameSuffix) {
-      const segs = pageVideoSegs(p, d); if (!segs.length) return false;
+    function place(tl, p, at, d, lane, extra, nameSuffix, off) {
+      const segs = pageVideoSegs(p, d, off); if (!segs.length) return false;
       while (tl.tracks.length <= lane) tl.tracks.push([]);
       let first = true;
       for (const sg of segs) {
@@ -1401,8 +1659,11 @@
       const tl = mk('edit', 'Edit' + ((doc.variants || []).length ? ' (' + ((doc.variants.find(v => v.id === doc.activeVariant) || {}).name || 'current') + ')' : ''));
       // linear pages on the bottom track(s); inserts / flash-forwards / flashbacks on the tracks above, so they play over the base
       const et = editTimeline(doc); const sorted = et.blocks.slice().sort((x, y) => x.start - y.start || x.order - y.order);
-      const lin = sorted.filter(b => (b.page.role || 'linear') === 'linear'), over = sorted.filter(b => (b.page.role || 'linear') !== 'linear');
-      const lay = (blocks, from) => { const ends = []; for (const b of blocks) { const d = Math.max(0.01, b.end - b.start); if (!pageVideoSegs(b.page, d).length) continue; let k = ends.findIndex(e => e <= b.start + 1e-3); if (k < 0) { k = ends.length; ends.push(0); } place(tl, b.page, b.start, d, from + k); ends[k] = b.end; } return ends.length; };
+      // v4.5: a materialized edit uses its block tracks (1 = base); a block's speed override and sourceIn (start inside the page) are applied
+      const isLin = (b) => (b.edit ? (b.track || 1) <= 1 : (b.page.role || 'linear') === 'linear');
+      const lin = sorted.filter(isLin), over = sorted.filter(b => !isLin(b));
+      const pg = (b) => (b.speed !== null && b.speed !== undefined ? Object.assign({}, b.page, { speed: b.speed }) : b.page);
+      const lay = (blocks, from) => { const ends = []; for (const b of blocks) { const d = Math.max(0.01, b.end - b.start); if (!pageVideoSegs(pg(b), d, b.sourceIn).length) continue; let k = ends.findIndex(e => e <= b.start + 1e-3); if (k < 0) { k = ends.length; ends.push(0); } place(tl, pg(b), b.start, d, from + k, undefined, undefined, b.sourceIn); ends[k] = b.end; } return ends.length; };
       const nLin = lay(lin, 0); tl.overFrom = Math.max(1, nLin); lay(over, tl.overFrom);
       for (const g of et.gaps) tl.markers.push({ at: g.from, dur: g.seconds, name: 'Song gap ' + fmtTime(g.from, true) + '–' + fmtTime(g.to, true), note: 'No shot covers this song time (' + g.seconds + ' s).', color: 'RED' });
       for (const s of et.switches) { const sl = storylineById(doc, s.to); tl.markers.push({ at: s.at, dur: 0, name: '→ ' + sl.name, note: 'Storyline switch: ' + storylineById(doc, s.from).name + ' → ' + sl.name, color: nearestColor(sl.color, MARKER_COLORS, 'BLUE') }); }
@@ -1640,6 +1901,6 @@
     return out;
   }
 
-  const api = { editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
+  const api = { normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SB = api;
 })(typeof self !== 'undefined' ? self : this);

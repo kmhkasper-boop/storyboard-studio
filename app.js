@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v4.4';
+  const APP_VERSION = 'v4.5';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -121,7 +121,11 @@
     markDirty(); render(); toast('Redone', 1000);
   }
   let autosaveT = 0;
+  let docGen = 0; let usageMemo = { doc: null, gen: -1, u: {} };
+  /** v4.5: pageId → how the page is used in the edit (derived, never stored on the page). */
+  function editUsage() { if (usageMemo.doc !== doc || usageMemo.gen !== docGen) usageMemo = { doc, gen: docGen, u: doc ? S.editUsageByPage(doc) : {} }; return usageMemo.u; }
   function markDirty() {
+    docGen++;
     dirty = true; updateSaveState();
     try { localStorage.setItem(LS_AUTOSAVE, JSON.stringify({ at: Date.now(), source: local.kind ? local.name + '/' + local.jsonPath : 'browser', doc })); } catch { /* quota */ }
     if ((local.kind === 'fsa' || local.single) && local.jsonHandle && prefs.autosave) {
@@ -390,6 +394,7 @@
       p.video && (p.video.in !== undefined || p.video.out !== undefined) ? el('span', { class: 'chip', title: 'Source in/out' }, '⇤⇥ ' + (p.video.in ?? 0) + '–' + (p.video.out ?? 'end') + 's') : null,
       warn ? el('span', { class: 'chip warn', title: warn }, p.cuts.length ? '⏱ cut source' : '⏱ gen ' + p.genSeconds + 's too short') : null,
       (() => { const o = S.cutsOverrun(p, doc); return o ? el('span', { class: 'chip warn overrun', title: 'The cuts add up to ' + o.total + ' s on a ' + (Math.round(o.page * 1000) / 1000) + ' s page. Open the page to trim the last cut or stretch the page.' }, '✂ +' + o.over + 's over') : null; })(),
+      (() => { const u = editUsage()[p.id]; return u ? el('span', { class: 'chip inedit' + (u.trimmed ? ' trimmed' : ''), title: 'In the edit: ' + u.count + ' clip' + (u.count > 1 ? 's' : '') + ', first at ' + S.fmtTime(u.firstStart, true) + ', ' + u.totalDuration + ' s on screen' + (u.trimmed ? ' (trimmed on the timeline)' : '') }, 'In edit · ' + S.fmtTime(u.firstStart) + ' · ' + (Math.round(u.totalDuration * 10) / 10) + 's' + (u.count > 1 ? ' · ×' + u.count : '') + (u.trimmed ? ' · trimmed' : '')) : null; })(),
       p.status === 'cut' && p.bridged ? el('span', { class: 'chip bridged', title: 'Cut, but the edit bridges its song time: no gap' }, '⇢ bridged') : null,
       gi.gap ? el('span', { class: 'gapchip', title: 'Song-time gap before this page' }, '⚠ gap ' + S.fmtTime(gi.gap.from, true) + '→' + S.fmtTime(gi.gap.to, true)) : null,
       gi.overlap ? el('span', { class: 'gapchip', title: 'Overlaps the previous linear page' }, '⚠ overlap ' + (Math.round(gi.overlap.seconds * 10) / 10) + 's') : null
@@ -623,10 +628,11 @@
       const lane = el('div', { class: 'ev-lane', dataset: { id: l.id }, style: { width: W + 'px', '--sl': l.color } });
       for (const b of tl.blocks.filter(b => b.storyline === l.id)) {
         const p = b.page; const w = Math.max(3, (b.end - b.start) * pps);
-        const blk = el('div', { class: 'ev-block' + (p.id === selected ? ' sel' : '') + (b.timed ? '' : ' untimed') + (p.role && p.role !== 'linear' ? ' r-' + p.role : ''), dataset: { id: p.id }, tabindex: 0, style: { left: x(b.start) + 'px', width: w + 'px' },
-          title: 'Page ' + labels.get(p.id) + (p.title ? ' · ' + p.title : '') + '\n' + S.fmtTime(b.start, true) + '–' + S.fmtTime(b.end, true) + (b.timed ? '' : ' (no song time: placed after the previous shot by duration)') + '\nClick = select · Space = preview · double-click = drawer' },
-          el('span', { class: 'n' }, labels.get(p.id)), w > 40 ? el('span', { class: 't' }, p.title || p.code || '') : null);
-        blk.addEventListener('click', (e) => { select(p.id); const r = lane.getBoundingClientRect(); epSeek(t0 + (e.clientX - r.left) / pps); });
+        const isSel = selEid ? b.eid === selEid : p.id === selected;
+        const blk = el('div', { class: 'ev-block' + (isSel ? ' sel' : '') + (b.timed ? '' : ' untimed') + (p.role && p.role !== 'linear' ? ' r-' + p.role : '') + (b.locked ? ' locked' : '') + (b.sourceIn > 0 ? ' trim-in' : ''), dataset: { id: p.id, eid: b.eid, track: b.track }, tabindex: 0, style: { left: x(b.start) + 'px', width: w + 'px' },
+          title: 'Page ' + labels.get(p.id) + (p.title ? ' · ' + p.title : '') + '\n' + S.fmtTime(b.start, true) + '–' + S.fmtTime(b.end, true) + (b.sourceIn ? ' · from ' + (Math.round(b.sourceIn * 100) / 100) + ' s into the shot' : '') + (b.timed ? '' : ' (no song time: placed after the previous shot by duration)') + (b.locked ? '\n🔒 locked' : '\nDrag = move · drag an edge = trim (Alt = no snap)') + '\nClick = select · Enter = preview · double-click = drawer' },
+          b.locked ? null : el('span', { class: 'ev-h l' }), el('span', { class: 'n' }, (b.locked ? '🔒' : '') + labels.get(p.id)), w > 40 ? el('span', { class: 't' }, p.title || p.code || '') : null, b.locked ? null : el('span', { class: 'ev-h r' }));
+        blk.addEventListener('pointerdown', (e) => evBlockDown(e, b, blk, lane));
         blk.addEventListener('dblclick', () => { drawer = true; select(p.id); renderEditor(); });
         lane.append(blk);
       }
@@ -634,13 +640,28 @@
     });
     const gapEls = tl.gaps.map(g => el('div', { class: 'ev-gap', title: 'Song gap: no storyline has a shot ' + S.fmtTime(g.from, true) + '–' + S.fmtTime(g.to, true) + ' (' + g.seconds + ' s)', style: { left: x(g.from) + 'px', width: Math.max(2, (g.to - g.from) * pps) + 'px' } }, el('span', null, 'gap ' + g.seconds + 's')));
     const swEls = tl.switches.map(s => el('div', { class: 'ev-switch', style: { left: x(s.at) + 'px' }, title: 'Storyline switch at ' + S.fmtTime(s.at, true) }));
-    const track = el('div', { class: 'ev-track', style: { width: W + 'px' } }, ruler, el('div', { class: 'ev-lanes' }, laneEls, gapEls, swEls), E.wave, E.ph);
-    const names = el('div', { class: 'ev-names' }, el('div', { class: 'ev-name ruler-pad' }), lanes.map(l => el('div', { class: 'ev-name', style: { '--sl': l.color } }, el('span', { class: 'sw' }), el('span', { class: 'ev-lname' }, l.name), E.laneMS(l.id))), E.songName);
+    for (const bt of doc.downbeats || []) if (bt >= t0 && bt <= t1) ruler.append(el('span', { class: 'ev-beat down', style: { left: x(bt) + 'px' } }));
+    for (const bt of doc.beats || []) if (bt >= t0 && bt <= t1) ruler.append(el('span', { class: 'ev-beat', style: { left: x(bt) + 'px' } }));
+    const track = el('div', { class: 'ev-track', style: { width: W + 'px' } }, ruler, capLane(W, x, pps), el('div', { class: 'ev-lanes' }, laneEls, gapEls, swEls), E.wave, E.ph);
+    const capOn = !doc.captions || doc.captions.enabled !== false;
+    const capName = el('div', { class: 'ev-name ev-capname' }, el('span', { class: 'ev-lname' }, '💬 Captions'), el('button', { class: 'ev-cadd2', title: 'New caption at the playhead', onclick: (e) => { e.stopPropagation(); capAdd(); } }, '+'));
+    const names = el('div', { class: 'ev-names' }, el('div', { class: 'ev-name ruler-pad' }), capName, lanes.map(l => el('div', { class: 'ev-name', style: { '--sl': l.color } }, el('span', { class: 'sw' }), el('span', { class: 'ev-lname' }, l.name), E.laneMS(l.id))), E.songName);
     const scroll = el('div', { class: 'ev-scroll' }, track); epWireSeek(track, scroll);
-    box.append(...[head, el('div', { class: 'ev-top' }, ep.mon, E.transport), el('div', { class: 'ev-body' }, names, scroll),
+    const mat = S.hasEditBlocks(doc);
+    const tools = el('div', { class: 'ev-tools' },
+      el('button', { id: 'evSnap', class: 'ev-tog' + (prefs.evSnap !== false ? ' on' : ''), title: 'Snap clip and caption edges to other edges, the playhead and beats (hold Alt while dragging to skip)', onclick: () => { prefs.evSnap = prefs.evSnap === false; savePrefs(); renderEdit(); } }, '🧲 Snap ' + (prefs.evSnap !== false ? 'on' : 'off')),
+      el('span', { class: 'muted ev-mode', title: mat ? 'The timeline is its own edit now (saved as edit.blocks); the board pages are unchanged.' : 'The timeline follows the board (song times and order). Your first drag or trim makes it its own edit.' }, mat ? '✂ Own edit · magnetic · ' + doc.edit.blocks.length + ' clips' : '⇆ Follows the board'),
+      mat ? el('button', { id: 'evRebuild', title: 'Throw the timeline edits away and follow the board again (undo brings them back)', onclick: () => { if (confirm('Rebuild the timeline from the board? Your moves and trims on the timeline are dropped (Undo brings them back). Pages are not changed.')) { mutate(d => { delete d.edit; }); selEid = null; toast('Timeline rebuilt from the board'); } } }, '↺ Rebuild from board') : null,
+      mat ? (() => { const used = new Set(doc.edit.blocks.map(x => x.pageId)); const fresh = S.deriveEditBlocks(doc).filter(x => !used.has(x.pageId)); return fresh.length ? el('button', { id: 'evAddNew', title: 'Pages on the board that are not in the timeline edit yet (e.g. new from Mirrage): add them at their board song time', onclick: () => mutate(d => { const bl = S.materializeEdit(d); const have = new Set(bl.map(x => x.id)); let n = bl.length; for (const f of fresh) { let id; do { id = 'e_' + String(++n).padStart(3, '0'); } while (have.has(id)); have.add(id); const c = Object.assign({}, f, { id, start: r3(f.start), duration: r3(f.duration) }); delete c.timed; bl.push(c); } }) }, '＋ ' + fresh.length + ' new on the board') : null; })() : null,
+      el('span', { class: 'spacer' }),
+      el('button', { id: 'evCapOn', class: 'ev-tog' + (capOn ? ' on' : ''), title: 'Show captions on the monitor', onclick: () => mutate(d => { const c = capEnsure(d); c.enabled = !(c.enabled !== false); }) }, capOn ? '💬 Captions on' : '💬 Captions off'),
+      el('button', { id: 'evCapStyle', title: 'Caption look: animation, font, size, colours, position', onclick: capStylePanel }, 'Aa Style'),
+      el('button', { id: 'evCapImport', title: 'Import captions: .srt, .vtt, .lrc (word-timed too), .json (cues, Whisper, ElevenLabs Scribe)', onclick: capImport }, '⤓ Import'),
+      el('button', { id: 'evCapExport', title: 'Export the captions as .srt', onclick: capExport }, '⤒ .srt'));
+    box.append(...[head, el('div', { class: 'ev-top' }, ep.mon, E.transport), tools, el('div', { id: 'evInsp', class: 'ev-bar ev-insp' }), el('div', { id: 'evCueBar', class: 'ev-bar ev-cuebar' }), el('div', { class: 'ev-body' }, names, scroll),
       !doc.storylines.length ? el('p', { class: 'muted ev-hint' }, 'This board has no storylines yet, so everything is one lane. Add storylines with ✎ Storylines (Story tab) and pick one per page.') : null,
-      el('p', { class: 'muted ev-hint' }, 'Blocks sit at their song time (dashed = no song time, placed by duration after the previous shot). The edit order is still the board order: reorder there. Hidden lanes: ' + (hidden.size ? [...hidden].map(id => S.storylineById(doc, id).name).join(', ') : 'none') + '. Click the ruler, the song lane or a block to jump there; drag to scrub. P = play / pause.')].filter(Boolean));
-    epPlayhead(); epTransportState(); epFrame(true);
+      el('p', { class: 'muted ev-hint' }, 'Blocks sit at their song time (dashed = no song time, placed by duration after the previous shot). Drag a clip to move it, its edges to trim; that edit lives on the timeline only (pages stay as they are). Hidden lanes: ' + (hidden.size ? [...hidden].map(id => S.storylineById(doc, id).name).join(', ') : 'none') + '. Click the ruler, the song lane or a block to jump there; drag to scrub. Space / P = play / pause · ←/→ = 1 frame · Shift+←/→ = 1 s · Enter = big preview.')].filter(Boolean));
+    epPlayhead(); epTransportState(); evInspector(); evCueBar(); epFrame(true);
   }
 
   // ---------- v4.3: Edit-tab playback with the song as master clock, waveform, clip-sound mixer ----------
@@ -655,7 +676,10 @@
     const mk = () => { const v = el('video', { class: 'ev-v', playsinline: '', preload: 'auto', hidden: true }); v.muted = true; v.playsInline = true; return v; };
     ep.vids = [mk(), mk()]; ep.img = el('img', { class: 'ev-img', alt: '', hidden: true });
     ep.black = el('div', { class: 'ev-black' }); ep.cap = el('div', { class: 'ev-cap' }); ep.warn = el('div', { class: 'ev-warn', hidden: true });
-    ep.mon = el('div', { class: 'ev-monitor' }, el('div', { class: 'ev-screen', id: 'evScreen' }, ep.black, ep.img, ...ep.vids, ep.warn), ep.cap);
+    ep.capCv = el('canvas', { class: 'ev-capcv', id: 'evCapCv' });
+    ep.mon = el('div', { class: 'ev-monitor' }, el('div', { class: 'ev-screen', id: 'evScreen' }, ep.black, ep.img, ...ep.vids, ep.capCv, ep.warn), ep.cap);
+    if (document.fonts) { document.fonts.ready.then(epDrawCaptions); document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', epDrawCaptions); }
+    if (window.ResizeObserver) new ResizeObserver(() => epDrawCaptions()).observe(ep.mon);
     ep.vids.forEach(v => {
       v.addEventListener('error', () => epClipFailed(v, v.error && v.error.code));
       v.addEventListener('loadeddata', () => { if (!v.videoWidth) epClipFailed(v, 'novideo'); else if (!ep.playing) epFrame(false); });
@@ -778,17 +802,19 @@
     if (follow) { const sc = ep.ph.closest('.ev-scroll'); if (sc && (x < sc.scrollLeft + 20 || x > sc.scrollLeft + sc.clientWidth - 60)) sc.scrollLeft = Math.max(0, x - sc.clientWidth * 0.25); }
   }
   /** Draw the picture for ep.t: black in gaps, the clip at the right source time (speed, in/out, cuts), or the page still. */
-  function epFrame(force) {
+  function epFrame(force) { epFrame0(force); epDrawCaptions(); }
+  function epFrame0(force) {
     if (!ep.mon || !ep.prog) return; const t = ep.t; const it = S.programAt(ep.prog.items, t);
     const showOnly = (node) => { [ep.img, ...ep.vids].forEach(n => { if (n !== node) n.hidden = true; }); if (node) node.hidden = false; };
     if (!it || !it.block) {
       if (ep.cur !== 'black') { ep.cur = 'black'; showOnly(null); ep.vids.forEach(v => v.pause()); ep.cap.textContent = it || (t > ep.prog.start && t < ep.prog.end) ? 'song gap — no shot here' : (t < ep.prog.start ? 'before the first shot' : 'end'); ep.warn.hidden = true; }
       return;
     }
-    const b = it.block, p = b.page, d = b.end - b.start, x = t - b.start;
+    const b = it.block, p = b.page, si = b.sourceIn || 0, d = b.end - b.start + si, x = t - b.start + si; // v4.5: sourceIn = start inside the page's own picture
     const segs = ep.segs.get(p.id); if (!Array.isArray(segs)) { epSegsFor(p).then(() => { const now = ep.prog && S.programAt(ep.prog.items, ep.t); if (now && now.block && now.block.id === b.id) epFrame(true); }); return; }
     if (!segs.length) { if (ep.cur !== p.id + ':none') { ep.cur = p.id + ':none'; showOnly(null); ep.cap.textContent = epCaption(p, null); } return; }
-    const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg = segs[c.k]; const key = p.id + ':' + c.k + ':' + c.loop;
+    const durs = segs.map(s => (s.isCut ? s.dur : d)); const c = S.cutAt(durs, d, x); const sg0 = segs[c.k]; const key = (b.eid || p.id) + ':' + c.k + ':' + c.loop;
+    const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0; // v4.5: a block's speed override
     const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
     if (srcs.length) {
       const src = srcs[0]; let v = ep.vids.find(z => z._src === src) || ep.vids[(ep.act + 1) % 2];
@@ -880,12 +906,234 @@
       track.addEventListener('pointermove', mv); track.addEventListener('pointerup', up);
     });
   }
-  function select(id) {
-    selected = id; if (id) selectScene(null);
+  // ---------- v4.5: timeline editing (edit blocks), snapping, inspector, captions lane / overlay / style ----------
+  let selEid = null, selCue = null; const r3 = (v) => Math.round(v * 1000) / 1000;
+  const evFps = () => doc.fps || 24;
+  /** Snap targets (song seconds): other block edges, cue edges, the playhead, beats and downbeats. */
+  function evSnapCands(skipEid, skipCue) {
+    const tl = ep.prog ? ep.prog.timeline : S.editTimeline(doc); const c = [ep.t];
+    for (const b of tl.blocks) if (b.eid !== skipEid) c.push(b.start, b.end);
+    for (const q of (doc.captions && doc.captions.cues) || []) if (q.id !== skipCue) c.push(q.start, q.end);
+    return c.concat(doc.beats || [], doc.downbeats || []);
+  }
+  /** Longest a block may run from its sourceIn (page time), where the clip length is known: in/out, else gen length. null = unknown / loops. */
+  function evSrcLen(b) {
+    const p = b.page; if (!p || (p.cuts && p.cuts.length)) return null;
+    const m = isVidMedia(p.video) ? p.video : null; const sp = Math.abs(b.speed !== null && b.speed !== undefined ? b.speed : S.speedOf(p)) || 1;
+    const a = m && m.in !== undefined ? m.in : 0;
+    if (m && m.out !== undefined) return Math.max(0, (m.out - a) / sp);
+    if (p.genSeconds) return Math.max(0, (p.genSeconds - a) / sp);
+    return null;
+  }
+  const evLaneOf = (d) => { const byId = new Map(); for (const s of d.scenes) for (const p of s.pages) byId.set(p.id, p); return (b) => { const p = byId.get(b.pageId); return (p ? S.storylineOf(d, p) : '') + '|' + (b.track || 1); }; };
+  /** One undoable change to an edit block (the edit is materialized inside the same step). Pages are never touched. */
+  function evEditBlock(eid, fn, opts) {
+    let ok = false;
+    mutate(d => {
+      const blocks = S.materializeEdit(d); const eb = blocks.find(x => x.id === eid); if (!eb) return;
+      if (fn(eb) === false) return; ok = true;
+      eb.start = r3(Math.max(0, eb.start)); eb.duration = r3(Math.max(1 / (d.fps || 24), eb.duration)); eb.sourceIn = r3(Math.max(0, eb.sourceIn || 0));
+      if ((d.edit.mode || 'magnetic') === 'magnetic' && !(opts && opts.noRipple)) S.rippleLane(blocks, evLaneOf(d), eid, { move: !!(opts && opts.move) });
+    }, opts && opts.key);
+    return ok;
+  }
+  function evGuide(t) {
+    let g = document.querySelector('.ev-snapline'); const lanes = document.querySelector('.ev-lanes');
+    if (t === null || !lanes || !ep.geo) { if (g) g.hidden = true; return; }
+    if (!g) { g = el('div', { class: 'ev-snapline' }); lanes.append(g); }
+    g.hidden = false; g.style.left = ((t - ep.geo.t0) * ep.geo.pps) + 'px';
+  }
+  /** Shared pointer logic for clips and cues: edge = trim, middle = move, no movement = click. */
+  function evPointer(e, node, item, apply, click) {
+    if (e.button !== 0) return; e.preventDefault(); e.stopPropagation();
+    const r = node.getBoundingClientRect(); const ox = e.clientX - r.left; const edge = r.width > 16 ? 7 : 3;
+    const zone = item.locked ? 'none' : ox <= edge ? 'l' : ox >= r.width - edge ? 'r' : 'move';
+    try { node.setPointerCapture(e.pointerId); } catch { }
+    const x0 = e.clientX; let moved = false, res = null; const pps = ep.geo.pps, t0 = ep.geo.t0; const tol = 8 / pps; const cands = item.cands();
+    const mv = (ev) => {
+      const dx = ev.clientX - x0; if (!moved && Math.abs(dx) < 3) return; if (zone === 'none') return; moved = true; node.classList.add('dragging');
+      const snap = prefs.evSnap !== false && !ev.altKey; const dt = dx / pps; let guide = null;
+      let start = item.start, dur = item.dur, si = item.sourceIn || 0; const minD = item.minDur;
+      if (zone === 'move') {
+        start = Math.max(0, item.start + dt);
+        if (snap) { const a = S.snapTime(start, cands, tol), b = S.snapTime(start + dur, cands, tol) - dur; const da = Math.abs(a - start), db = Math.abs(b - start); if (a !== start && (b === start || da <= db)) { start = a; guide = a; } else if (b !== start) { start = Math.max(0, b); guide = b + dur; } }
+      } else if (zone === 'r') {
+        let end = item.start + item.dur + dt; if (snap) { const s = S.snapTime(end, cands, tol); if (s !== end) guide = s; end = s; }
+        dur = Math.max(minD, end - item.start); if (item.maxDur !== null && item.maxDur !== undefined) dur = Math.min(dur, Math.max(minD, item.maxDur - si));
+      } else {
+        let ns = item.start + dt; if (snap) { const s = S.snapTime(ns, cands, tol); if (s !== ns) guide = s; ns = s; }
+        let delta = ns - item.start; if (item.sourceIn !== undefined) delta = Math.max(delta, -(item.sourceIn || 0)); delta = Math.max(delta, -item.start); delta = Math.min(delta, item.dur - minD);
+        start = item.start + delta; dur = item.dur - delta; if (item.sourceIn !== undefined) si = (item.sourceIn || 0) + delta;
+      }
+      res = { start, dur, sourceIn: si, zone }; node.style.left = ((start - t0) * pps) + 'px'; node.style.width = Math.max(3, dur * pps) + 'px';
+      node.dataset.drag = S.fmtTime(start, true) + ' · ' + (Math.round(dur * 100) / 100) + 's'; evGuide(guide);
+    };
+    const up = (ev) => {
+      node.removeEventListener('pointermove', mv); node.removeEventListener('pointerup', up); node.removeEventListener('pointercancel', up); evGuide(null); node.classList.remove('dragging');
+      if (!moved || !res) { click(ev); return; }
+      apply(res);
+    };
+    node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
+  }
+  function evBlockDown(e, b, blk, lane) {
+    if (e.button !== 0) return;
+    if (b.locked && !e.target.closest('.ev-h')) { /* locked: click only */ }
+    evPointer(e, blk, { start: b.start, dur: b.end - b.start, sourceIn: b.sourceIn || 0, locked: b.locked, minDur: 1 / evFps(), maxDur: evSrcLen(b), cands: () => evSnapCands(b.eid) },
+      (res) => { if (!evEditBlock(b.eid, (eb) => { if (eb.locked) return false; eb.start = res.start; eb.duration = res.dur; eb.sourceIn = res.sourceIn; }, { move: res.zone === 'move' })) renderEdit(); else selEid = b.eid; },
+      (ev) => { select(b.page.id, b.eid); const r = lane.getBoundingClientRect(); epSeek(ep.geo.t0 + (ev.clientX - r.left) / ep.geo.pps); });
+  }
+  /** The selected clip: its edit block (start, duration, sourceIn, lock, reset trim, details). */
+  function evInspector() {
+    const box = document.getElementById('evInsp'); if (!box) return; box.innerHTML = '';
+    const tl = ep.prog ? ep.prog.timeline : null; if (!tl) return;
+    const b = (selEid && tl.blocks.find(x => x.eid === selEid)) || (selected && tl.blocks.find(x => x.id === selected)); if (!b) { box.append(el('span', { class: 'muted' }, 'Select a clip: drag it to move, drag its edges to trim. 🧲 Snap (Alt = no snap) · Space play · ←/→ frame · Shift+←/→ 1 s')); return; }
+    const p = b.page; const fps = evFps(); const n = (v) => String(Math.round(v * 1000) / 1000);
+    const num = (cls, label, val, set, title) => { const inp = el('input', { type: 'number', step: 0.01, min: 0, class: cls, value: n(val), title: title || '' }); inp.disabled = b.locked; inp.onchange = () => { const v = parseFloat(inp.value); if (!isFinite(v)) return; evEditBlock(b.eid, (eb) => { if (eb.locked) return false; set(eb, v); }); }; return el('label', { class: 'ev-ifld' }, label, inp); };
+    const der = S.deriveEditBlocks(doc).find(x => x.pageId === p.id); const uses = tl.blocks.filter(x => x.id === p.id).length;
+    box.append(
+      el('span', { class: 'ev-iname', title: p.title || '' }, (b.locked ? '🔒 ' : '') + 'Page ' + pageNumber(p.id) + (p.code ? ' · ' + p.code : '') + (p.title ? ' · ' + p.title : '') + (uses > 1 ? ' (×' + uses + ')' : '')),
+      num('ev-istart', 'Start', b.start, (eb, v) => { eb.start = Math.max(0, v); }, 'Song time (s)'),
+      num('ev-idur', 'Duration', b.end - b.start, (eb, v) => { const mx = evSrcLen(b); eb.duration = Math.max(1 / fps, mx !== null ? Math.min(v, mx - (eb.sourceIn || 0)) : v); }, 'Seconds on the timeline'),
+      num('ev-isrc', 'Source in', b.sourceIn || 0, (eb, v) => { eb.sourceIn = Math.max(0, v); }, 'Seconds into the page\u2019s own picture (0 = as on the board)'),
+      el('button', { class: 'ev-ilock' + (b.locked ? ' on' : ''), title: b.locked ? 'Unlock: let the clip move and trim' : 'Lock: the clip can\u2019t be moved or trimmed (and magnetic pushes skip it)', onclick: () => evEditBlock(b.eid, (eb) => { eb.locked = !eb.locked; }, { noRipple: true }) }, b.locked ? '🔒 Locked' : '🔓 Lock'),
+      el('button', { class: 'ev-ireset', title: 'Back to the board length, from the page\u2019s first frame', disabled: b.locked ? true : null, onclick: () => evEditBlock(b.eid, (eb) => { if (eb.locked) return false; eb.sourceIn = 0; eb.speed = null; if (der) eb.duration = der.duration; }) }, '↺ Reset trim'),
+      el('button', { class: 'ev-idetails', onclick: () => { drawer = true; select(p.id, b.eid); renderEditor(); } }, 'Open details'));
+  }
+  // ----- captions -----
+  function capEnsure(d) { if (!d.captions) d.captions = S.normCaptions({}); return d.captions; }
+  function capNextId(caps) { const have = new Set(caps.cues.map(q => q.id)); let n = 1; while (have.has('c_' + String(n).padStart(3, '0'))) n++; return 'c_' + String(n).padStart(3, '0'); }
+  function capEdit(id, fn, key) { mutate(d => { const caps = capEnsure(d); const q = caps.cues.find(x => x.id === id); if (!q) return; fn(q); q.start = r3(Math.max(0, q.start)); q.end = r3(Math.max(q.start + 0.05, q.end)); caps.cues.sort((a, b) => a.start - b.start); }, key); }
+  function capAdd() {
+    let id = null; mutate(d => { const caps = capEnsure(d); id = capNextId(caps); const t = r3(ep.t); const next = caps.cues.find(q => q.start > t + 0.05); const end = r3(Math.min(t + 2.5, next ? Math.max(t + 0.3, next.start) : Infinity));
+      caps.cues.push({ id, start: t, end, text: 'New caption', words: [], style: {}, hold: 0.4 }); caps.cues.sort((a, b) => a.start - b.start); });
+    selCue = id; renderEdit(); const inp = document.querySelector('#evCueBar .ev-ctext'); if (inp) { inp.focus(); inp.select(); }
+  }
+  function capDelete(id) { mutate(d => { const caps = capEnsure(d); caps.cues = caps.cues.filter(q => q.id !== id); }); if (selCue === id) selCue = null; renderEdit(); }
+  function capShift(q, dt) { q.start += dt; q.end += dt; (q.words || []).forEach(w => { w.start = r3(w.start + dt); w.end = r3(w.end + dt); }); }
+  function capDown(e, q, node) {
+    evPointer(e, node, { start: q.start, dur: q.end - q.start, minDur: 0.1, maxDur: null, locked: false, cands: () => evSnapCands(null, q.id) },
+      (res) => { selCue = q.id; capEdit(q.id, (c) => { if (res.zone === 'move') capShift(c, res.start - c.start); else { c.start = res.start; c.end = res.start + res.dur; } }); },
+      () => { selCue = q.id; evCueBar(); $$('.ev-cue').forEach(n => n.classList.toggle('sel', n.dataset.cid === q.id)); epSeek(q.start); });
+  }
+  function evCueBar() {
+    const box = document.getElementById('evCueBar'); if (!box) return; box.innerHTML = '';
+    const caps = doc.captions; const q = selCue && caps && caps.cues.find(x => x.id === selCue);
+    box.append(el('button', { class: 'ev-cadd', title: 'New caption at the playhead', onclick: capAdd }, '+ Cue'));
+    if (!q) { box.append(el('span', { class: 'muted' }, caps && caps.cues.length ? caps.cues.length + ' captions · click one to edit it' : 'No captions yet: + Cue at the playhead, or import .srt / .vtt / .lrc / .json')); return; }
+    const txt = el('input', { class: 'ev-ctext', value: q.text, placeholder: 'Caption text' });
+    txt.onchange = () => capEdit(q.id, (c) => { const v = txt.value.trim(); if (!v) return; const ws = v.split(/\s+/); if (c.words.length && c.words.length === ws.length) c.words.forEach((w, i) => { w.text = ws[i]; }); else c.words = []; c.text = v; });
+    const nf = (cls, label, val, set, step) => { const inp = el('input', { type: 'number', step: step || 0.01, min: 0, class: cls, value: String(Math.round(val * 1000) / 1000) }); inp.onchange = () => { const v = parseFloat(inp.value); if (isFinite(v)) capEdit(q.id, (c) => set(c, v)); }; return el('label', { class: 'ev-ifld' }, label, inp); };
+    box.append(el('span', { class: 'ev-cid muted' }, q.id), txt,
+      nf('ev-cstart', 'Start', q.start, (c, v) => { capShift(c, v - c.start); }),
+      nf('ev-cend', 'End', q.end, (c, v) => { c.end = Math.max(c.start + 0.05, v); }),
+      nf('ev-chold', 'Hold', q.hold || 0, (c, v) => { c.hold = Math.max(0, v); }, 0.1),
+      q.words.length ? el('span', { class: 'muted', title: 'Word timings drive the typewriter' }, q.words.length + ' timed words') : el('span', { class: 'muted', title: 'No word timings: letters are spread over the cue' }, 'no word times'),
+      el('button', { class: 'ev-cdel danger', title: 'Delete this caption (Delete key)', onclick: () => capDelete(q.id) }, '🗑'));
+  }
+  function capImport() {
+    const inp = el('input', { type: 'file', accept: '.srt,.vtt,.lrc,.json,.txt', hidden: true });
+    inp.onchange = async () => { const f = inp.files[0]; if (f) capImportText(await f.text(), f.name); };
+    document.body.append(inp); inp.click(); setTimeout(() => inp.remove(), 60000);
+  }
+  /** Parse caption text by file type and add or replace the captions (one undo step). */
+  function capImportText(text, name, mode) {
+    let cues; try {
+      const ext = (String(name || '').match(/\.(\w+)$/) || [])[1] || ''; const t = String(text || '');
+      const kind = /^json$/i.test(ext) ? 'json' : /^lrc$/i.test(ext) ? 'lrc' : /^(srt|vtt)$/i.test(ext) ? 'srt' : /^\s*(\{|\[\s*[{\]])/.test(t) ? 'json' : /-->/.test(t) ? 'srt' : /^\s*\[\d+:\d/m.test(t) ? 'lrc' : 'srt';
+      cues = kind === 'json' ? S.parseCaptionJSON(t) : kind === 'lrc' ? S.parseLRC(t) : S.parseSRT(t);
+    } catch (e) { toast('Could not read captions: ' + e.message); return 0; }
+    if (!cues.length) { toast('No captions found in ' + (name || 'that file')); return 0; }
+    const go = (replace) => { mutate(d => { const caps = capEnsure(d); if (replace) caps.cues = []; for (const q of cues) { const c = Object.assign({}, q, { id: capNextId(caps) }); caps.cues.push(c); } caps.cues.sort((a, b) => a.start - b.start); }); toast('💬 ' + cues.length + ' captions ' + (replace ? 'imported' : 'added') + ' from ' + (name || 'file')); };
+    const have = doc.captions && doc.captions.cues.length;
+    if (!have || mode === 'replace') go(true); else if (mode === 'add') go(false);
+    else modal(el('div', null, el('h2', null, '💬 Import ' + cues.length + ' captions'), el('p', null, 'This board already has ' + have + ' captions.'),
+      el('div', { class: 'modal-actions' }, el('button', { class: 'primary cap-replace', onclick: () => { closeModal(); go(true); } }, 'Replace them'), el('button', { class: 'cap-add', onclick: () => { closeModal(); go(false); } }, 'Add to them'), el('button', { onclick: closeModal }, 'Cancel'))));
+    return cues.length;
+  }
+  function capExport() { const caps = doc.captions; if (!caps || !caps.cues.length) return toast('No captions to export'); downloadBlob(S.exportSRT(caps), 'application/x-subrip', S.slug(doc.title || 'captions') + '.srt'); }
+  /** Caption look: the board-wide default style (one undo step per control, merged while dragging a slider). */
+  function capStylePanel() {
+    const st = () => S.normCaptionStyle((doc.captions || {}).defaultStyle, true);
+    const set = (k, v) => mutate(d => { const caps = capEnsure(d); caps.defaultStyle = Object.assign(S.normCaptionStyle(caps.defaultStyle, true), typeof k === 'function' ? k(S.normCaptionStyle(caps.defaultStyle, true)) : { [k]: v }); }, 'capstyle:' + (typeof k === 'string' ? k : 'x'));
+    const s = st(); const row = (label, ...k) => el('div', { class: 'cs-row' }, el('label', null, label), ...k);
+    const sel = (cls, opts, val, on) => { const x = el('select', { class: cls }, opts.map(([v, l]) => el('option', { value: v }, l))); x.value = val; x.onchange = () => on(x.value); return x; };
+    const rng = (cls, min, max, step, val, on) => { const x = el('input', { type: 'range', class: cls, min, max, step, value: val }); const out = el('span', { class: 'cs-val' }, String(val)); x.oninput = () => { out.textContent = x.value; on(+x.value); }; return [x, out]; };
+    const col = (cls, val, on) => { const x = el('input', { type: 'color', class: cls, value: /^#[0-9a-f]{6}$/i.test(val) ? val : '#ffffff' }); x.oninput = () => on(x.value); return x; };
+    const enabled = el('input', { type: 'checkbox', class: 'cs-enabled' }); enabled.checked = !doc.captions || doc.captions.enabled !== false; enabled.onchange = () => mutate(d => { capEnsure(d).enabled = enabled.checked; });
+    const cursor = el('input', { type: 'checkbox', class: 'cs-cursor' }); cursor.checked = !!s.cursor; cursor.onchange = () => set('cursor', cursor.checked);
+    const fonts = [[S.CAPTION_FONTS[0], 'Typewriter (Special Elite)'], [S.CAPTION_FONTS[1], 'Courier Prime'], [S.CAPTION_FONTS[2], 'Serif (Georgia)'], [S.CAPTION_FONTS[3], 'Sans (Inter / Helvetica)'], [S.CAPTION_FONTS[4], 'Impact']];
+    if (!fonts.some(f => f[0] === s.fontFamily)) fonts.push([s.fontFamily, s.fontFamily]);
+    modal(el('div', { class: 'cap-style' }, el('h2', null, '💬 Caption style'),
+      el('p', { class: 'muted' }, 'Applies to all captions (a cue can override it in the board file). Changes show live on the monitor.'),
+      row('Captions on', el('label', null, enabled, ' show captions on the monitor')),
+      row('Animation', sel('cs-anim', [['typewriter', 'Typewriter (letters follow the words)'], ['plain', 'Plain (whole line)'], ['word', 'Word by word'], ['karaoke', 'Karaoke (sung words highlighted)']], s.animation, (v) => set('animation', v))),
+      row('Font', sel('cs-font', fonts, s.fontFamily, (v) => set('fontFamily', v))),
+      row('Size (1080p px)', ...rng('cs-size', 20, 160, 2, s.fontSize, (v) => set('fontSize', v))),
+      row('Colour', col('cs-color', s.color, (v) => set('color', v)), el('span', { class: 'muted' }, ' highlight '), col('cs-hl', s.highlightColor, (v) => set('highlightColor', v))),
+      row('Outline', ...rng('cs-outline', 0, 12, 1, s.outline.width, (v) => set((o) => ({ outline: { width: v, color: o.outline.color } }))), col('cs-outcol', s.outline.color, (v) => set((o) => ({ outline: { width: o.outline.width, color: v } })))),
+      row('Shadow', ...rng('cs-shadow', 0, 40, 1, s.shadow.blur, (v) => set((o) => ({ shadow: { blur: v, color: o.shadow.color } })))),
+      row('Position', sel('cs-pos', [['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']], s.position, (v) => { set(() => ({ position: v, y: { top: 0.12, middle: 0.5, bottom: 0.86 }[v] })); capStylePanel(); }), ...rng('cs-y', 0.02, 0.98, 0.01, s.y, (v) => set('y', v))),
+      row('Align', sel('cs-align', [['left', 'Left'], ['center', 'Centre'], ['right', 'Right']], s.align, (v) => set('align', v))),
+      row('Words at once', ...rng('cs-wps', 0, 12, 1, s.wordsPerScreen, (v) => set('wordsPerScreen', v)), el('span', { class: 'muted' }, ' (0 = whole caption)')),
+      row('Max lines', ...rng('cs-lines', 1, 4, 1, s.maxLines, (v) => set('maxLines', v))),
+      row('Cursor', el('label', null, cursor, ' show a typing cursor (typewriter)')),
+      el('div', { class: 'modal-actions' }, el('button', { class: 'cs-reset', onclick: () => { mutate(d => { capEnsure(d).defaultStyle = S.defaultCaptionStyle(); }); closeModal(); capStylePanel(); } }, 'Reset style'), el('button', { class: 'primary', onclick: closeModal }, 'Done'))), { wide: false });
+  }
+  /** Draw the captions for ep.t on the monitor canvas (crisp: device pixels, sized to the picture; font size is relative to 1080p). */
+  function epDrawCaptions() {
+    const cv = ep.capCv; if (!cv || !cv.isConnected) return;
+    const scr = cv.parentElement; let w = scr.clientWidth, h = scr.clientHeight; if (!w || !h) return; const dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    { // the picture rect for the board aspect (the screen letterboxes it)
+      const [aw, ah] = String(doc && doc.aspect || '16:9').split(':').map(Number); const a = aw > 0 && ah > 0 ? aw / ah : 16 / 9;
+      let fw = w, fh = w / a; if (fh > h) { fh = h; fw = h * a; } g.setTransform(dpr, 0, 0, dpr, ((w - fw) / 2) * dpr, ((h - fh) / 2) * dpr); w = fw; h = fh;
+    }
+    const fr = doc ? S.captionFrame(doc.captions, ep.t) : null; ep.capFrame = fr;
+    if (!fr) { cv.dataset.text = ''; cv.dataset.cue = ''; return; }
+    const st = fr.style; const k = h / 1080; const fs = Math.max(6, st.fontSize * k);
+    g.font = fs + 'px ' + st.fontFamily; if ('letterSpacing' in g) g.letterSpacing = (st.letterSpacing || 0) * k + 'px'; g.textBaseline = 'middle';
+    const space = g.measureText(' ').width; const maxW = w * 0.9; const lines = [[]]; let lw = 0;
+    for (const wd of fr.words) { const ww = g.measureText(wd.text).width; if (lines[lines.length - 1].length && lw + space + ww > maxW) { lines.push([]); lw = 0; } const L = lines[lines.length - 1]; lw += (L.length ? space : 0) + ww; L.push({ wd, ww }); }
+    let lastVis = -1; lines.forEach((L, i) => { if (L.some(o => o.wd.chars > 0)) lastVis = i; });
+    const maxL = st.maxLines || 2; const first = Math.max(0, (lastVis < 0 ? 0 : lastVis) - maxL + 1); const show = lines.slice(first, first + maxL);
+    const lh = fs * 1.25; const cy = st.y * h; const blockW = Math.max(...show.map(L => L.reduce((a, o, i) => a + o.ww + (i ? space : 0), 0)));
+    const cx = st.x * w; let shown = '';
+    g.shadowBlur = (st.shadow && st.shadow.blur || 0) * k; g.shadowColor = st.shadow && st.shadow.color || 'transparent';
+    show.forEach((L, li) => {
+      const lineW = L.reduce((a, o, i) => a + o.ww + (i ? space : 0), 0);
+      let x = st.align === 'left' ? cx - blockW / 2 : st.align === 'right' ? cx + blockW / 2 - lineW : cx - lineW / 2; const y = cy + (li - (show.length - 1) / 2) * lh;
+      for (const { wd, ww } of L) {
+        const vis = wd.text.slice(0, wd.chars);
+        if (vis) {
+          g.fillStyle = wd.hl ? st.highlightColor : st.color;
+          if (st.outline && st.outline.width > 0) { g.lineWidth = st.outline.width * 2 * k; g.strokeStyle = st.outline.color; g.lineJoin = 'round'; g.strokeText(vis, x, y); }
+          g.fillText(vis, x, y); shown += (shown ? ' ' : '') + vis;
+        }
+        if (fr.cursor && wd.chars > 0 && wd.chars < wd.text.length) { g.fillStyle = st.color; g.fillText('▌', x + g.measureText(vis).width, y); }
+        x += ww + space;
+      }
+    });
+    cv.dataset.text = shown; cv.dataset.cue = fr.cue.id;
+  }
+  /** Captions lane (top of the timeline). */
+  function capLane(W, x, pps) {
+    const caps = doc.captions; const lane = el('div', { class: 'ev-caplane' + (caps && caps.enabled === false ? ' off' : ''), style: { width: W + 'px' } });
+    for (const q of (caps && caps.cues) || []) {
+      const w = Math.max(4, (q.end - q.start) * pps); const holdW = Math.max(0, (q.hold || 0) * pps);
+      const n = el('div', { class: 'ev-cue' + (q.id === selCue ? ' sel' : ''), dataset: { cid: q.id }, title: q.text + '\n' + S.fmtTime(q.start, true) + '–' + S.fmtTime(q.end, true) + (q.hold ? ' (+' + q.hold + ' s hold)' : '') + '\nDrag = move · edges = trim · click = edit', style: { left: x(q.start) + 'px', width: w + 'px', '--hold': holdW + 'px' } },
+        el('span', { class: 'ev-h l' }), el('span', { class: 'ct' }, q.text), el('span', { class: 'ev-h r' }));
+      n.addEventListener('pointerdown', (e) => capDown(e, q, n));
+      lane.append(n);
+    }
+    return lane;
+  }
+  function select(id, eid) {
+    selected = id; selEid = id ? eid || null : null; if (id) selectScene(null);
     $$('.card.sel').forEach(c => c.classList.remove('sel'));
     const c = id && document.querySelector('.card[data-id="' + CSS.escape(id) + '"]'); if (c) c.classList.add('sel');
-    $$('.ev-block.sel').forEach(b => b.classList.remove('sel')); const eb = id && document.querySelector('.ev-block[data-id="' + CSS.escape(id) + '"]'); if (eb) eb.classList.add('sel');
-    if (view === 'edit' && ep.prog) epClipMix();
+    $$('.ev-block.sel').forEach(b => b.classList.remove('sel')); const eb = id && document.querySelector(selEid ? '.ev-block[data-eid="' + CSS.escape(selEid) + '"]' : '.ev-block[data-id="' + CSS.escape(id) + '"]'); if (eb) eb.classList.add('sel');
+    if (view === 'edit' && ep.prog) { epClipMix(); evInspector(); }
     renderEditor();
   }
   function renderEditor() {
@@ -920,6 +1168,7 @@
         editorWarnings(p), altStrip(p, scene),
         el('div', { class: 'row' }, el('div', { class: 'fld' }, el('label', null, 'Status'), statusSel), el('div', { class: 'fld' }, el('label', null, 'Scene'), sceneSel)),
         storylineRow(p),
+        (() => { const u = editUsage()[p.id]; return el('div', { class: 'inedit-row muted' }, u ? ['In edit: ' + u.count + ' clip' + (u.count > 1 ? 's' : '') + ' · first at ' + S.fmtTime(u.firstStart, true) + ' · ' + u.totalDuration + ' s' + (u.trimmed ? ' · trimmed on the timeline' : '') + ' ', el('button', { class: 'copy-btn inedit-go', onclick: () => { const tl = S.editTimeline(doc); const b = tl.blocks.find(x => x.id === p.id && Math.abs(x.start - u.firstStart) < 1e-6) || tl.blocks.find(x => x.id === p.id); const vb = document.querySelector('.seg button[data-view="edit"]'); if (vb) vb.click(); select(p.id, b && b.eid); epSeek(u.firstStart); } }, 'show in edit →')] : (p.pool ? 'Not in the edit (pool)' : p.status === 'cut' ? 'Not in the edit (cut)' : 'Not in the edit')); })(),
         p.status === 'cut' ? el('label', { class: 'bridged-row', title: 'The real edit bridges this page\'s song time (e.g. the neighbours were extended), so the gap check treats it as covered.' }, (() => { const cb = el('input', { type: 'checkbox', class: 'f-bridged' }); cb.checked = !!p.bridged; cb.onchange = () => mutate(() => { findPage(p.id).page.bridged = cb.checked; }); return cb; })(), ' Bridged in the edit (no gap for its song time)') : null,
         el('div', { class: 'row' }, roleSel(p), speedField(p), retimeSel(p)),
         field('effect', 'Effect', { placeholder: 'e.g. flicker, strobe' }),
@@ -2483,6 +2732,12 @@
     if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
     if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); return redo(); }
     if (typing || mod || e.altKey || !doc || !$('#modal').hidden) return;
+    if (view === 'edit') { // v4.5: Edit-tab transport keys
+      if (e.key === ' ') { e.preventDefault(); epToggle(); return; }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); if (ep.playing) epPause(); const st = e.shiftKey ? 1 : 1 / (doc.fps || 24); epSeek(Math.round((ep.t + (e.key === 'ArrowRight' ? st : -st)) * 1e6) / 1e6); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selCue) { e.preventDefault(); capDelete(selCue); return; }
+      if (e.key === 'Enter') { e.preventDefault(); const t = qlTarget(); if (t) qlOpen(t); return; }
+    }
     if (e.key === ' ') { e.preventDefault(); const t = qlTarget(); if (t) qlOpen(t); else toast('Click a page (or a scene header) first, then press Space for a big preview.'); return; }
     if (e.key === 'p' || e.key === 'P') { if (view === 'edit') epToggle(); else play(selected); }
     else if ((e.key === 'n' || e.key === 'N') && doc.scenes.length) { e.preventDefault(); const f = selected && findPage(selected); addPage(f ? f.scene.id : doc.scenes[doc.scenes.length - 1].id, f ? selected : null); }
@@ -2558,6 +2813,6 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
   init();
 })();
