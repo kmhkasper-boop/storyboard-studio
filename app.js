@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.1';
+  const APP_VERSION = 'v5.2';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -761,7 +761,7 @@
     const name = v._name || 'this clip';
     const why = code === 4 || code === 'novideo' ? 'Chrome can\u2019t decode its video (codec, e.g. ProRes or 10-bit HEVC)' : code === 2 ? 'the file couldn\u2019t be read (still downloading from Drive?)' : 'it failed to load';
     ep.codec.set(name, why); v.removeAttribute('src'); v._src = ''; v.hidden = true; ep.cur = '';
-    if (code === 4 || code === 'novideo') toast('⚠ ' + name + ': ' + why + '. Run make-previews.command (in the kit) to make playable preview copies, or export it as H.264 MP4.', 7000);
+    if (code === 4 || code === 'novideo') toastMakePreviews('⚠ ' + name + ': ' + why + '. Make playable preview copies (make-previews.command), or export it as H.264 MP4.', 9000);
     epFrame(true);
   }
   /** v4.3: say clearly when a clip can't be decoded by this browser (ProRes, 10-bit HEVC…), once per clip. */
@@ -769,7 +769,7 @@
   function codecWarn(m, code) {
     if (code !== 4 && code !== 3) return; const name = m && (m.name || (m.path || '').split('/').pop()); if (!name || codecSaid.has(name)) return; codecSaid.add(name);
     ep.codec.set(name, 'this browser can’t decode its video (codec, e.g. ProRes or 10-bit HEVC)');
-    toast('⚠ ' + name + ' can’t play in this browser (codec, e.g. ProRes or 10-bit HEVC). Run make-previews.command (in the kit) to make playable preview copies, or export it as H.264 MP4.', 8000);
+    toastMakePreviews('⚠ ' + name + ' can’t play in this browser (codec, e.g. ProRes or 10-bit HEVC). Make playable preview copies (make-previews.command), or export it as H.264 MP4.', 10000);
   }
   async function epSegsFor(p, takeId) {
     const sk = takeId ? p.id + '::' + takeId : p.id;
@@ -920,7 +920,7 @@
     if (ep.cur !== key) {
       ep.cur = key; ep.vids.forEach(v => v.pause()); ep.cap.textContent = epCaption(p, sg, c);
       const name = sg.media && (sg.media.name || (sg.media.path || '').split('/').pop()); const why = name && (ep.codec.get(name) || (sg.kind === 'video' ? 'it didn’t play in this browser (unsupported codec such as ProRes or 10-bit HEVC, or the file can’t be read yet)' : ''));
-      ep.warn.hidden = !why; if (why) ep.warn.textContent = '⚠ ' + name + ': ' + why + '. Run make-previews.command to make a playable preview copy.';
+      ep.warn.hidden = !why; if (why) setWarnWithButton(ep.warn, '⚠ ' + name + ': ' + why + '. Make a playable preview copy (make-previews.command).');
       else if (sg.kind !== 'video' && isVidMedia(sg.media) && !local.kind) { ep.warn.hidden = false; ep.warn.textContent = 'Clip not reachable here — open the project folder (📂) to play clips. Showing the still.'; }
       loadStill(ep.img, sg, p, () => { if (ep.cur === key) showOnly(null); }, () => { if (ep.cur === key) showOnly(ep.img); });
       epPreload(it);
@@ -3685,9 +3685,149 @@
     resetLocal(); setDoc({ title: 'New storyboard', scenes: [{ title: 'Scene 1', pages: [{}, {}, {}] }] });
     toast('New storyboard. Save downloads it; or open a project folder to keep it there.', 4000);
   }
+
+  // ---------- v5.2: 🎬 Make Previews (two-tier: Mac Local Helper 1-click, or download make-previews.command) ----------
+  const HELPER_TOKEN_KEY = 'sb.helperToken';
+  const MP_SCRIPT = "#!/bin/bash\n# Storyboard Studio v4.1 \u2014 make small preview clips for the board.\n# For every clip in the project folder it writes  <clip folder>/_previews/<name>.preview.mp4\n# (640 px wide, H.264, no sound, a few hundred KB). Storyboard Studio uses them for the moving cards\n# and as a fallback in the big preview (e.g. for ProRes .mov files Chrome can't play). Your clips are not changed.\n# Use: double-click (it asks for the folder), or:  ./make-previews.command \"/path/to/project folder\"\n# Needs ffmpeg:  brew install ffmpeg   (https://brew.sh)\nset -u\nDIR=\"${1:-}\"\nif [ -z \"$DIR\" ]; then\n  if command -v osascript >/dev/null 2>&1; then\n    DIR=$(osascript -e 'POSIX path of (choose folder with prompt \"Pick the storyboard project folder (the one with the .storyboard.json)\")' 2>/dev/null) || { echo \"Cancelled.\"; exit 1; }\n  else DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"; fi\nfi\nDIR=\"${DIR%/}\"\n[ -d \"$DIR\" ] || { echo \"Not a folder: $DIR\"; exit 1; }\nFF=\"\"\nfor c in ffmpeg /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg \"$HOME/bin/ffmpeg\"; do command -v \"$c\" >/dev/null 2>&1 && { FF=\"$c\"; break; }; done\nif [ -z \"$FF\" ]; then\n  echo \"ffmpeg is not installed.\"\n  echo \"Install it once with Homebrew:  brew install ffmpeg   (get Homebrew at https://brew.sh)\"\n  echo \"Then run this again.\"\n  read -r -p \"Press Return to close.\" _ 2>/dev/null || true; exit 1\nfi\nWIDTH=\"${PREVIEW_WIDTH:-640}\"\nmade=0; skipped=0; failed=0\necho \"Making preview clips in: $DIR\"\nwhile IFS= read -r -d '' IN; do\n  IN=\"$DIR/${IN#./}\"; d=$(dirname \"$IN\"); b=$(basename \"$IN\"); stem=\"${b%.*}\"\n  OUT=\"$d/_previews/$stem.preview.mp4\"\n  if [ -f \"$OUT\" ] && [ \"$OUT\" -nt \"$IN\" ]; then skipped=$((skipped+1)); continue; fi\n  mkdir -p \"$d/_previews\"\n  printf '  %s \u2026 ' \"${IN#$DIR/}\"\n  if \"$FF\" -nostdin -v error -y -i \"$IN\" -vf \"scale='min($WIDTH,iw)':-2\" -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -an -movflags +faststart \"$OUT.tmp.mp4\" && mv \"$OUT.tmp.mp4\" \"$OUT\"; then\n    echo \"ok\"; made=$((made+1))\n  else echo \"FAILED\"; rm -f \"$OUT.tmp.mp4\"; failed=$((failed+1)); fi\ndone < <(cd \"$DIR\" && find . -type f \\( -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' \\) -not -path '*/_previews/*' -not -name '._*' -not -path '*/.*' -print0)\necho \"Done: $made made, $skipped already up to date, $failed failed.\"\necho \"Reload Storyboard Studio (or reopen the folder) to use them.\"\n[ -t 0 ] && [ -z \"${1:-}\" ] && { read -r -p \"Press Return to close.\" _ || true; }\nexit 0\n";
+  function helperBase() { try { return (localStorage.getItem('sb.helperUrl') || 'http://127.0.0.1:8789').replace(/\/+$/, ''); } catch { return 'http://127.0.0.1:8789'; } }
+  function makePreviewsButton(cls) {
+    return el('button', { class: 'mp-btn ' + (cls || ''), type: 'button', title: 'Make small playable preview copies (_previews) for the clips in this project', onclick: (e) => { e.stopPropagation(); e.preventDefault(); makePreviewsDialog(); } }, '🎬 Make Previews');
+  }
+  /** Toast with the codec message plus a clickable Make Previews button. */
+  function toastMakePreviews(msg, ms = 9000) {
+    const t = $('#toast'); t.textContent = '';
+    t.append(el('span', null, msg + ' '), makePreviewsButton('mp-toast'));
+    t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), ms);
+  }
+  function setWarnWithButton(node, msg) {
+    node.textContent = ''; node.append(el('span', null, msg + ' '), makePreviewsButton('mp-warn'));
+  }
+  const mpBoardKey = () => 'sb.previewFolder.' + (local.name || (doc && doc.title) || 'board');
+  function folderPlaceholder() { return '/Volumes/T7/.../' + (local.name || '<project folder>'); }
+  async function helperHealth() {
+    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 1500);
+    try {
+      const r = await fetch(helperBase() + '/api/health', { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok) return null;
+      const j = await r.json(); return j && j.ok ? j : null;
+    } catch { return null; } finally { clearTimeout(to); }
+  }
+  function shellQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+  function terminalCommand(folder) {
+    const f = (folder || '').trim() || '/path/to/project folder';
+    return 'cd ' + shellQuote(f) + ' && find . -type f \\( -iname \'*.mp4\' -o -iname \'*.m4v\' -o -iname \'*.mov\' -o -iname \'*.webm\' -o -iname \'*.mkv\' \\) -not -path \'*/_previews/*\' -not -name \'._*\' -not -path \'*/.*\' -print0 | while IFS= read -r -d \'\' IN; do d=$(dirname "$IN"); s=$(basename "$IN"); s="\${s%.*}"; o="$d/_previews/$s.preview.mp4"; if [ -f "$o" ] && [ "$o" -nt "$IN" ]; then echo "skip $IN"; continue; fi; mkdir -p "$d/_previews"; ffmpeg -nostdin -v error -y -i "$IN" -vf "scale=\'min(640,iw)\':-2" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -an -movflags +faststart "$o.tmp.mp4" && mv "$o.tmp.mp4" "$o" && echo "ok $IN"; done';
+  }
+  /** Re-scan the open project folder so newly written _previews/ files are picked up, then redraw. */
+  async function refreshAfterPreviews() {
+    if (local.kind === 'fsa' && local.root) {
+      const entries = []; await walk(local.root, '', 0, entries); indexEntries(entries);
+    }
+    for (const p of urlCache.values()) p.then(u => URL.revokeObjectURL(u)).catch(() => {});
+    urlCache.clear(); badUrls.clear(); goodUrls.clear(); thumbCache.clear();
+    codecSaid.clear(); if (ep && ep.codec) ep.codec.clear();
+    if (ep) { ep.segGen = (ep.segGen || 0) + 1; ep.segs.clear(); ep.cur = ''; ep.vids.forEach(v => { v.removeAttribute('src'); v._src = ''; }); }
+    render();
+    try { if (ep && !$('#editView').hidden) epFrame(true); } catch { }
+  }
+  async function makePreviewsDialog() {
+    const pathIn = el('input', { type: 'text', id: 'mpFolder', spellcheck: 'false', placeholder: folderPlaceholder(), 'aria-label': 'Local project folder path' });
+    try { pathIn.value = localStorage.getItem(mpBoardKey()) || ''; } catch { }
+    const tokIn = el('input', { type: 'password', id: 'mpToken', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the helper token', 'aria-label': 'Helper token' });
+    try { tokIn.value = localStorage.getItem(HELPER_TOKEN_KEY) || ''; } catch { }
+    const badge = el('div', { id: 'mpBadge', class: 'mp-badge' }, 'Checking for the Mac Local Helper…');
+    const genBtn = el('button', { class: 'primary', id: 'mpGenerate', disabled: true }, '▶ Generate Previews Now');
+    const prog = el('div', { id: 'mpProgress', class: 'mp-progress', hidden: true }, el('div', { class: 'mp-bar' }, el('i')), el('div', { class: 'mp-prog-text', id: 'mpProgText' }));
+    const tier1 = el('div', { id: 'mpTier1', class: 'mp-tier' },
+      badge,
+      el('label', { class: 'mp-label' }, 'Local project folder path', pathIn),
+      el('label', { class: 'mp-label' }, 'Helper token', tokIn),
+      el('div', { class: 'mp-hint' }, 'Find the token: ', el('code', null, 'cat ~/Library/Application\\ Support/PodcastStudioHelper/token'), ' (or double-click copy-token.command). Saved in this browser once pasted.'),
+      el('div', { class: 'modal-actions mp-actions' }, genBtn),
+      prog);
+    const dlBtn = el('button', { id: 'mpDownload' }, '⬇ Download make-previews.command');
+    const cpBtn = el('button', { id: 'mpCopy' }, '📋 Copy Terminal command');
+    const tier2 = el('div', { id: 'mpTier2', class: 'mp-tier' },
+      el('h3', null, 'Without the helper'),
+      el('p', { class: 'muted' }, 'Download the ready-to-run script, put it in (or next to) the project folder and double-click it — or copy the Terminal command. Needs ffmpeg (', el('code', null, 'brew install ffmpeg'), ').'),
+      el('div', { class: 'modal-actions mp-actions' }, dlBtn, cpBtn),
+      el('div', { class: 'mp-hint', id: 'mpTier2Note' }, 'Installing the Mac Local Helper (Podcast-Studio-Helper-Mac.zip) unlocks 1-click in-app previews.'));
+    const box = el('div', { id: 'mpDialog' },
+      el('h2', null, '🎬 Make Previews'),
+      el('p', { class: 'muted' }, 'Makes small 640 px H.264 copies in ', el('code', null, '_previews/'), ' next to each clip, so ProRes / 10-bit HEVC clips and heavy 4K files play smoothly. Your original clips are never changed.'),
+      tier1, el('hr', { class: 'mp-div' }), tier2,
+      el('div', { class: 'modal-actions' }, el('button', { onclick: () => closeModal() }, 'Close')));
+    modal(box);
+
+    dlBtn.onclick = () => {
+      const a = el('a', { href: URL.createObjectURL(new Blob([MP_SCRIPT], { type: 'application/x-sh' })), download: 'make-previews.command' });
+      document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      toast('Downloaded make-previews.command — double-click it and pick the project folder.', 5000);
+    };
+    cpBtn.onclick = async () => {
+      const cmd = terminalCommand(pathIn.value);
+      try { await navigator.clipboard.writeText(cmd); toast('Terminal command copied'); }
+      catch { const ta = el('textarea', { class: 'mp-cmd' }); ta.value = cmd; box.append(ta); ta.select(); try { document.execCommand('copy'); toast('Terminal command copied'); } catch { toast('Copy failed: select the command and copy it'); } }
+    };
+    const saveInputs = () => {
+      try { if (pathIn.value.trim()) localStorage.setItem(mpBoardKey(), pathIn.value.trim()); if (tokIn.value.trim()) localStorage.setItem(HELPER_TOKEN_KEY, tokIn.value.trim()); } catch { }
+    };
+    pathIn.addEventListener('change', saveInputs); tokIn.addEventListener('change', saveInputs);
+
+    const health = await helperHealth();
+    if (!$('#mpDialog')) return;
+    if (health && health.storyboardPreviews) {
+      badge.className = 'mp-badge ok'; badge.textContent = '● Mac Helper connected (v' + health.version + ')';
+      genBtn.disabled = false;
+    } else if (health) {
+      badge.className = 'mp-badge warn'; badge.textContent = 'Mac Helper v' + health.version + ' is running but too old for in-app previews — install Helper v4.1 or use the download below.';
+    } else {
+      badge.className = 'mp-badge off'; badge.textContent = '○ Mac Local Helper not running — use the download below, or start Podcast Studio Helper.';
+      const hr = $('.mp-div', box);
+      box.insertBefore(tier2, tier1); box.insertBefore(hr, tier1);
+      tier2.classList.add('primary-tier');
+    }
+
+    genBtn.onclick = async () => {
+      const folder = pathIn.value.trim(), token = tokIn.value.trim();
+      if (!folder) { pathIn.focus(); toast('Enter the local project folder path first'); return; }
+      if (!token) { tokIn.focus(); toast('Paste the helper token first'); return; }
+      saveInputs();
+      genBtn.disabled = true; prog.hidden = false; prog.classList.remove('has-errors');
+      const bar = $('.mp-bar i', prog), txt = $('#mpProgText', prog);
+      const setP = (done, total, msg) => { bar.style.width = (total ? Math.round(done / total * 100) : 0) + '%'; txt.textContent = msg; };
+      setP(0, 0, 'Starting…');
+      const hdr = { 'Content-Type': 'application/json', 'X-Helper-Token': token };
+      try {
+        const r = await fetch(helperBase() + '/api/storyboard-previews', { method: 'POST', headers: hdr, body: JSON.stringify({ folderPath: folder, width: 640, force: false }) });
+        const j = await r.json().catch(() => ({}));
+        if (r.status === 401) throw new Error('The helper token is missing or wrong (401). Copy it again with copy-token.command.');
+        if (!r.ok) throw new Error(j.error || ('Helper error ' + r.status));
+        let st = null;
+        for (;;) {
+          await new Promise(res => setTimeout(res, 400));
+          const pr = await fetch(helperBase() + '/api/job/' + encodeURIComponent(j.jobId), { headers: { 'X-Helper-Token': token }, cache: 'no-store' });
+          st = await pr.json().catch(() => ({}));
+          if (!pr.ok) throw new Error(st.error || ('Helper error ' + pr.status));
+          setP(st.done, st.total, 'Created ' + st.created + ' · Skipped ' + st.skipped + ' / Total ' + st.total + (st.currentFile ? ' — ' + st.currentFile : ''));
+          if (st.status !== 'running') break;
+        }
+        if (st.status === 'error') throw new Error(st.error || 'Preview job failed');
+        const errs = (st.errors || []).length;
+        setP(st.total, st.total, 'Done: Created ' + st.created + ' · Skipped ' + st.skipped + ' / Total ' + st.total + (errs ? ' · ' + errs + ' failed (' + st.errors[0].file + ')' : ''));
+        prog.classList.toggle('has-errors', !!errs);
+        await refreshAfterPreviews();
+        if (local.kind !== 'fsa') txt.textContent += local.kind === 'files' ? ' — reopen the folder (📂) to load them.' : ' — open the project folder (📂) to load them.';
+        else toast('Previews ready: ' + st.created + ' made, ' + st.skipped + ' already up to date');
+      } catch (e) {
+        txt.textContent = '⚠ ' + (e && e.message ? e.message : e);
+        prog.classList.add('has-errors');
+      } finally { genBtn.disabled = false; }
+    };
+  }
+
   const actions = {
     openFolder, openFile, sample: loadSample, new: newDoc, reload: () => reloadFromDisk(false), autolink: autoLinkDialog, importText: importTextDialog,
-    downloadJson: () => doc && downloadJson(), exportMd: () => doc && exportMd(), cast: () => doc && castManager(), exportCsv: () => doc && exportEdit('csv'), exportEdl: () => doc && exportEdit('edl'), exportResolve: () => doc && exportResolveDialog(), exportEdlText: () => doc && exportEdit('txt'), importEdit: () => doc && importEditDialog({ mode: 'pages' }), variants: () => doc && variantManager(), exportAllVariants: () => doc && exportAllVariants(), print: () => doc && printBoard(), settings: () => doc && settingsDialog(), help: helpDialog
+    downloadJson: () => doc && downloadJson(), exportMd: () => doc && exportMd(), cast: () => doc && castManager(), exportCsv: () => doc && exportEdit('csv'), exportEdl: () => doc && exportEdit('edl'), exportResolve: () => doc && exportResolveDialog(), exportEdlText: () => doc && exportEdit('txt'), importEdit: () => doc && importEditDialog({ mode: 'pages' }), variants: () => doc && variantManager(), exportAllVariants: () => doc && exportAllVariants(), print: () => doc && printBoard(), settings: () => doc && settingsDialog(), makePreviews: () => makePreviewsDialog(), help: helpDialog
   };
   document.addEventListener('click', (e) => {
     const a = e.target.closest('[data-act]'); if (a) { $('#menu').hidden = true; if (actions[a.dataset.act]) actions[a.dataset.act](); return; }
@@ -3824,6 +3964,6 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; } };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, helperHealth };
   init();
 })();
