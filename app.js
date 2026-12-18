@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.2';
+  const APP_VERSION = 'v5.2.1';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -3688,7 +3688,7 @@
 
   // ---------- v5.2: 🎬 Make Previews (two-tier: Mac Local Helper 1-click, or download make-previews.command) ----------
   const HELPER_TOKEN_KEY = 'sb.helperToken';
-  const MP_SCRIPT = "#!/bin/bash\n# Storyboard Studio v4.1 \u2014 make small preview clips for the board.\n# For every clip in the project folder it writes  <clip folder>/_previews/<name>.preview.mp4\n# (640 px wide, H.264, no sound, a few hundred KB). Storyboard Studio uses them for the moving cards\n# and as a fallback in the big preview (e.g. for ProRes .mov files Chrome can't play). Your clips are not changed.\n# Use: double-click (it asks for the folder), or:  ./make-previews.command \"/path/to/project folder\"\n# Needs ffmpeg:  brew install ffmpeg   (https://brew.sh)\nset -u\nDIR=\"${1:-}\"\nif [ -z \"$DIR\" ]; then\n  if command -v osascript >/dev/null 2>&1; then\n    DIR=$(osascript -e 'POSIX path of (choose folder with prompt \"Pick the storyboard project folder (the one with the .storyboard.json)\")' 2>/dev/null) || { echo \"Cancelled.\"; exit 1; }\n  else DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"; fi\nfi\nDIR=\"${DIR%/}\"\n[ -d \"$DIR\" ] || { echo \"Not a folder: $DIR\"; exit 1; }\nFF=\"\"\nfor c in ffmpeg /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg \"$HOME/bin/ffmpeg\"; do command -v \"$c\" >/dev/null 2>&1 && { FF=\"$c\"; break; }; done\nif [ -z \"$FF\" ]; then\n  echo \"ffmpeg is not installed.\"\n  echo \"Install it once with Homebrew:  brew install ffmpeg   (get Homebrew at https://brew.sh)\"\n  echo \"Then run this again.\"\n  read -r -p \"Press Return to close.\" _ 2>/dev/null || true; exit 1\nfi\nWIDTH=\"${PREVIEW_WIDTH:-640}\"\nmade=0; skipped=0; failed=0\necho \"Making preview clips in: $DIR\"\nwhile IFS= read -r -d '' IN; do\n  IN=\"$DIR/${IN#./}\"; d=$(dirname \"$IN\"); b=$(basename \"$IN\"); stem=\"${b%.*}\"\n  OUT=\"$d/_previews/$stem.preview.mp4\"\n  if [ -f \"$OUT\" ] && [ \"$OUT\" -nt \"$IN\" ]; then skipped=$((skipped+1)); continue; fi\n  mkdir -p \"$d/_previews\"\n  printf '  %s \u2026 ' \"${IN#$DIR/}\"\n  if \"$FF\" -nostdin -v error -y -i \"$IN\" -vf \"scale='min($WIDTH,iw)':-2\" -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -an -movflags +faststart \"$OUT.tmp.mp4\" && mv \"$OUT.tmp.mp4\" \"$OUT\"; then\n    echo \"ok\"; made=$((made+1))\n  else echo \"FAILED\"; rm -f \"$OUT.tmp.mp4\"; failed=$((failed+1)); fi\ndone < <(cd \"$DIR\" && find . -type f \\( -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' \\) -not -path '*/_previews/*' -not -name '._*' -not -path '*/.*' -print0)\necho \"Done: $made made, $skipped already up to date, $failed failed.\"\necho \"Reload Storyboard Studio (or reopen the folder) to use them.\"\n[ -t 0 ] && [ -z \"${1:-}\" ] && { read -r -p \"Press Return to close.\" _ || true; }\nexit 0\n";
+  const MP_SCRIPT = "#!/bin/bash\n# Storyboard Studio v5.2.1 — make small preview clips for the board.\n# For every clip in the project folder it writes  <clip folder>/_previews/<name>.preview.mp4\n# (640 px wide, H.264, no sound, a few hundred KB). Storyboard Studio uses them for the moving cards\n# and as a fallback in the big preview (e.g. for ProRes .mov files Chrome can't play). Your clips are not changed.\n# Use: double-click (it asks for the folder), or:  ./make-previews.command \"/path/to/project folder\"\n# Needs ffmpeg:  brew install ffmpeg   (https://brew.sh)\nset -u\nDIR=\"${1:-}\"\nif [ -z \"$DIR\" ]; then\n  if command -v osascript >/dev/null 2>&1; then\n    DIR=$(osascript -e 'POSIX path of (choose folder with prompt \"Pick the storyboard project folder (the one with the .storyboard.json)\")' 2>/dev/null) || { echo \"Cancelled.\"; exit 1; }\n  else DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"; fi\nfi\nDIR=\"${DIR%/}\"\n[ -d \"$DIR\" ] || { echo \"Not a folder: $DIR\"; exit 1; }\nFF=\"\"\nfor c in ffmpeg /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg \"$HOME/bin/ffmpeg\"; do command -v \"$c\" >/dev/null 2>&1 && { FF=\"$c\"; break; }; done\nif [ -z \"$FF\" ]; then\n  echo \"ffmpeg is not installed.\"\n  echo \"Install it once with Homebrew:  brew install ffmpeg   (get Homebrew at https://brew.sh)\"\n  echo \"Then run this again.\"\n  read -r -p \"Press Return to close.\" _ 2>/dev/null || true; exit 1\nfi\nWIDTH=\"${PREVIEW_WIDTH:-640}\"\nmade=0; skipped=0; failed=0\necho \"Making preview clips in: $DIR\"\nwhile IFS= read -r -d '' IN; do\n  IN=\"$DIR/${IN#./}\"; d=$(dirname \"$IN\"); b=$(basename \"$IN\"); stem=\"${b%.*}\"\n  OUT=\"$d/_previews/$stem.preview.mp4\"\n  if [ -f \"$OUT\" ] && [ \"$OUT\" -nt \"$IN\" ]; then skipped=$((skipped+1)); continue; fi\n  mkdir -p \"$d/_previews\"\n  printf '  %s … ' \"${IN#$DIR/}\"\n  if \"$FF\" -nostdin -v error -y -i \"$IN\" -vf \"scale='min($WIDTH,iw)':-2\" -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -an -movflags +faststart \"$OUT.tmp.mp4\" && mv \"$OUT.tmp.mp4\" \"$OUT\"; then\n    echo \"ok\"; made=$((made+1))\n  else echo \"FAILED\"; rm -f \"$OUT.tmp.mp4\"; failed=$((failed+1)); fi\ndone < <(cd \"$DIR\" && find . -type f \\( -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' \\) -not -path '*/_previews/*' -not -name '._*' -not -path '*/.*' -print0)\necho \"Done: $made made, $skipped already up to date, $failed failed.\"\necho \"Reload Storyboard Studio (or reopen the folder) to use them.\"\n[ -t 0 ] && [ -z \"${1:-}\" ] && { read -r -p \"Press Return to close.\" _ || true; }\nexit 0\n";
   function helperBase() { try { return (localStorage.getItem('sb.helperUrl') || 'http://127.0.0.1:8789').replace(/\/+$/, ''); } catch { return 'http://127.0.0.1:8789'; } }
   function makePreviewsButton(cls) {
     return el('button', { class: 'mp-btn ' + (cls || ''), type: 'button', title: 'Make small playable preview copies (_previews) for the clips in this project', onclick: (e) => { e.stopPropagation(); e.preventDefault(); makePreviewsDialog(); } }, '🎬 Make Previews');
@@ -3713,9 +3713,62 @@
     } catch { return null; } finally { clearTimeout(to); }
   }
   function shellQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+  /** v5.2.1: tiny uncompressed (STORE) PKZIP with one Unix-mode entry, so macOS extracts make-previews.command as executable (0755). */
+  function crc32(bytes) {
+    let c = ~0;
+    for (let i = 0; i < bytes.length; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+    return ~c >>> 0;
+  }
+  function makeZipStored(name, text, mode = 0o100755) {
+    const enc = new TextEncoder(), data = enc.encode(text), nm = enc.encode(name), crc = crc32(data);
+    const d = new Date(), dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const lh = new Uint8Array(30 + nm.length), lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
+    lv.setUint16(10, dosTime, true); lv.setUint16(12, dosDate, true); lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, nm.length, true); lv.setUint16(28, 0, true);
+    lh.set(nm, 30);
+    const cd = new Uint8Array(46 + nm.length), cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 0x031E, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true); cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true); cv.setUint16(28, nm.length, true); // CD: name length is at 28
+    cv.setUint16(30, 0, true); cv.setUint16(32, 0, true); cv.setUint16(34, 0, true);
+    cv.setUint32(38, ((mode << 16) >>> 0), true); cv.setUint32(42, 0, true);
+    cd.set(nm, 46);
+    const eo = new Uint8Array(22), ev = new DataView(eo.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, 1, true); ev.setUint16(10, 1, true);
+    ev.setUint32(12, cd.length, true); ev.setUint32(16, lh.length + data.length, true); ev.setUint16(20, 0, true);
+    const out = new Uint8Array(lh.length + data.length + cd.length + eo.length); let o = 0;
+    for (const part of [lh, data, cd, eo]) { out.set(part, o); o += part.length; }
+    return out;
+  }
+  /** v5.2.1: Terminal one-liner that works in macOS zsh and bash. Empty folder → native Finder folder picker (osascript). */
   function terminalCommand(folder) {
-    const f = (folder || '').trim() || '/path/to/project folder';
-    return 'cd ' + shellQuote(f) + ' && find . -type f \\( -iname \'*.mp4\' -o -iname \'*.m4v\' -o -iname \'*.mov\' -o -iname \'*.webm\' -o -iname \'*.mkv\' \\) -not -path \'*/_previews/*\' -not -name \'._*\' -not -path \'*/.*\' -print0 | while IFS= read -r -d \'\' IN; do d=$(dirname "$IN"); s=$(basename "$IN"); s="\${s%.*}"; o="$d/_previews/$s.preview.mp4"; if [ -f "$o" ] && [ "$o" -nt "$IN" ]; then echo "skip $IN"; continue; fi; mkdir -p "$d/_previews"; ffmpeg -nostdin -v error -y -i "$IN" -vf "scale=\'min(640,iw)\':-2" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -an -movflags +faststart "$o.tmp.mp4" && mv "$o.tmp.mp4" "$o" && echo "ok $IN"; done';
+    const f = (folder || '').trim();
+    const setDir = f ? 'DIR=' + shellQuote(f)
+      : "DIR=$(osascript -e 'POSIX path of (choose folder with prompt " + '"' + 'Pick your storyboard project folder' + '"' + ")')";
+    const body = [
+      'set -u',
+      setDir + ' || { echo "Cancelled."; exit 1; }',
+      'DIR="${DIR%/}"',
+      '[ -n "$DIR" ] && [ -d "$DIR" ] || { echo "Not a folder: $DIR"; exit 1; }',
+      'FF=""',
+      'for c in ffmpeg /opt/homebrew/bin/ffmpeg /usr/local/bin/ffmpeg "$HOME/bin/ffmpeg"; do command -v "$c" >/dev/null 2>&1 && { FF="$c"; break; }; done',
+      'if [ -z "$FF" ]; then echo "ffmpeg is not installed. Install it once with Homebrew: brew install ffmpeg (get Homebrew at https://brew.sh)"; exit 1; fi',
+      'made=0; skipped=0; failed=0',
+      'echo "Making preview clips in: $DIR"',
+      'while IFS= read -r -d "" IN; do',
+      '  IN="$DIR/${IN#./}"; d=$(dirname "$IN"); b=$(basename "$IN"); stem="${b%.*}"',
+      '  OUT="$d/_previews/$stem.preview.mp4"',
+      '  if [ -f "$OUT" ] && [ "$OUT" -nt "$IN" ]; then skipped=$((skipped+1)); continue; fi',
+      '  mkdir -p "$d/_previews"',
+      '  printf "  %s … " "${IN#$DIR/}"',
+      '  if "$FF" -nostdin -v error -y -i "$IN" -vf "scale=\'min(640,iw)\':-2" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -an -movflags +faststart "$OUT.tmp.mp4" && mv "$OUT.tmp.mp4" "$OUT"; then echo ok; made=$((made+1)); else echo FAILED; rm -f "$OUT.tmp.mp4"; failed=$((failed+1)); fi',
+      'done < <(cd "$DIR" && find . -type f \\( -iname "*.mp4" -o -iname "*.m4v" -o -iname "*.mov" -o -iname "*.webm" -o -iname "*.mkv" \\) -not -path "*/_previews/*" -not -name "._*" -not -path "*/.*" -print0)',
+      'echo "Done: $made made, $skipped skipped, $failed failed."',
+      'echo "Reload Storyboard Studio (or reopen the folder) to use them."',
+    ].join('\n');
+    return 'bash -c ' + shellQuote(body);
   }
   /** Re-scan the open project folder so newly written _previews/ files are picked up, then redraw. */
   async function refreshAfterPreviews() {
@@ -3744,11 +3797,11 @@
       el('div', { class: 'mp-hint' }, 'Find the token: ', el('code', null, 'cat ~/Library/Application\\ Support/PodcastStudioHelper/token'), ' (or double-click copy-token.command). Saved in this browser once pasted.'),
       el('div', { class: 'modal-actions mp-actions' }, genBtn),
       prog);
-    const dlBtn = el('button', { id: 'mpDownload' }, '⬇ Download make-previews.command');
+    const dlBtn = el('button', { id: 'mpDownload' }, '⬇ Download make-previews-mac.zip');
     const cpBtn = el('button', { id: 'mpCopy' }, '📋 Copy Terminal command');
     const tier2 = el('div', { id: 'mpTier2', class: 'mp-tier' },
       el('h3', null, 'Without the helper'),
-      el('p', { class: 'muted' }, 'Download the ready-to-run script, put it in (or next to) the project folder and double-click it — or copy the Terminal command. Needs ffmpeg (', el('code', null, 'brew install ffmpeg'), ').'),
+      el('p', { class: 'muted' }, 'Download the zip, unzip it, then right-click ', el('code', null, 'make-previews.command'), ' → Open (first time) and pick your project folder — or copy the Terminal command (it asks for the folder if none is filled in above). Needs ffmpeg (', el('code', null, 'brew install ffmpeg'), ').'),
       el('div', { class: 'modal-actions mp-actions' }, dlBtn, cpBtn),
       el('div', { class: 'mp-hint', id: 'mpTier2Note' }, 'Installing the Mac Local Helper (Podcast-Studio-Helper-Mac.zip) unlocks 1-click in-app previews.'));
     const box = el('div', { id: 'mpDialog' },
@@ -3759,13 +3812,13 @@
     modal(box);
 
     dlBtn.onclick = () => {
-      const a = el('a', { href: URL.createObjectURL(new Blob([MP_SCRIPT], { type: 'application/x-sh' })), download: 'make-previews.command' });
+      const a = el('a', { href: URL.createObjectURL(new Blob([makeZipStored('make-previews.command', MP_SCRIPT)], { type: 'application/zip' })), download: 'make-previews-mac.zip' });
       document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      toast('Downloaded make-previews.command — double-click it and pick the project folder.', 5000);
+      toast('Unzip make-previews-mac.zip, then right-click make-previews.command → Open (first time) and pick your project folder.', 8000);
     };
     cpBtn.onclick = async () => {
       const cmd = terminalCommand(pathIn.value);
-      try { await navigator.clipboard.writeText(cmd); toast('Terminal command copied'); }
+      try { await navigator.clipboard.writeText(cmd); toast(pathIn.value.trim() ? 'Terminal command copied — paste it into Terminal.' : 'Terminal command copied — paste it into Terminal and pick your project folder in the Finder window.', 6000); }
       catch { const ta = el('textarea', { class: 'mp-cmd' }); ta.value = cmd; box.append(ta); ta.select(); try { document.execCommand('copy'); toast('Terminal command copied'); } catch { toast('Copy failed: select the command and copy it'); } }
     };
     const saveInputs = () => {
@@ -3964,6 +4017,6 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, helperHealth };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, makeZipStored, helperHealth };
   init();
 })();

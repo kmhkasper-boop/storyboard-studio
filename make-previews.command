@@ -1,5 +1,5 @@
 #!/bin/bash
-# Storyboard Studio v4.1 — make small preview clips for the board.
+# Storyboard Studio v5.2.1 — make small preview clips for the board.
 # For every clip in the project folder it writes  <clip folder>/_previews/<name>.preview.mp4
 # (640 px wide, H.264, no sound, a few hundred KB). Storyboard Studio uses them for the moving cards
 # and as a fallback in the big preview (e.g. for ProRes .mov files Chrome can't play). Your clips are not changed.
@@ -34,7 +34,7 @@ while IFS= read -r -d '' IN; do
   if "$FF" -nostdin -v error -y -i "$IN" -vf "scale='min($WIDTH,iw)':-2" -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -an -movflags +faststart "$OUT.tmp.mp4" && mv "$OUT.tmp.mp4" "$OUT"; then
     echo "ok"; made=$((made+1))
   else echo "FAILED"; rm -f "$OUT.tmp.mp4"; failed=$((failed+1)); fi
-done < <(cd "$DIR" && find . -type f \( -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' \) -not -path '*/_previews/*' -not -name '._*' -not -path '*/.*' -print0)
+done < <(cd "$DIR" && find . -type f \( -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' \) -not -path '*/_previews/*' -not -name '._*' -not -path '*/.*' -print0)
 echo "Done: $made made, $skipped already up to date, $failed failed."
 echo "Reload Storyboard Studio (or reopen the folder) to use them."
 [ -t 0 ] && [ -z "${1:-}" ] && { read -r -p "Press Return to close." _ || true; }
