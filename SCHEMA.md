@@ -526,3 +526,7 @@ All four fields are optional top-level fields. The app writes them **only** when
 - Optional `page.previs` (only written when set; boards without it load unchanged):
   `{ "move": "push-in|pull-back|pan-left|pan-right|crane-up|crane-down|drift|static", "transition": "cut|light-leak|wipe|crossfade", "accentColor": "#rrggbb" }`
   Every key is optional; invalid values are dropped, unknown keys are kept.
+
+## v5.4 — scene palette, pacing strip, before/after wipe (optional, backward compatible)
+- Optional `scene.palette`: `{ "base": "#rrggbb", "accent": "#rrggbb" }`. Both keys optional; values are normalised to lowercase 6-digit hex (`#abc` → `#aabbcc`, `FF6B35` → `#ff6b35`); invalid colours are dropped. The object is only written when at least one of base/accent is valid — clearing both removes `palette`. Other keys inside it are kept untouched. Scenes without it (all v4 boards) load and save unchanged. The C++ relight / post-fix scripts can read `scene.palette.base` and `scene.palette.accent` directly.
+- The pacing strip and the Before/After take wipe are view-only and write nothing to the file.

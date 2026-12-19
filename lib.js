@@ -354,10 +354,39 @@
     return out;
   }
 
+  /** v5.4: optional scene colour palette {base, accent} (hex). Null when neither is set; unknown keys kept. */
+  function normHex(c) { c = String(c == null ? '' : c).trim(); if (/^#?[0-9a-f]{3}$/i.test(c)) c = '#' + c.replace('#', '').split('').map(x => x + x).join(''); return /^#?[0-9a-f]{6}$/i.test(c) ? ('#' + c.replace('#', '')).toLowerCase() : ''; }
+  function normPalette(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out = {}; const b = normHex(v.base), a = normHex(v.accent); if (b) out.base = b; if (a) out.accent = a;
+    if (!b && !a) return null;
+    for (const k of Object.keys(v)) if (k !== 'base' && k !== 'accent' && v[k] !== undefined && v[k] !== null && v[k] !== '') out[k] = JSON.parse(JSON.stringify(v[k]));
+    return out;
+  }
+  /** v5.4: pacing / cut rhythm across the song. Timed, non-cut, non-pool pages of the active doc, sorted by song start;
+   *  gaps = uncovered song time (before the first shot from 0, between shots, and after the last one up to opts.songEnd). */
+  function pacing(doc, opts) {
+    opts = opts || {}; const d = activeDoc(doc); const labels = pageLabels(d); const tol = opts.tolerance || 0.05;
+    const segments = [];
+    for (const s of d.scenes) { if (s.active === false) continue; for (const p of s.pages) {
+      if (p.pool || p.status === 'cut' || p.active === false) continue;
+      const a = parseTime(p.start); if (a === null) continue;
+      let b = parseTime(p.end); if (b === null || b <= a) b = a + pageDuration(p, d);
+      segments.push({ pageId: p.id, sceneId: s.id, label: labels.get(p.id) || '', title: p.title || '', role: p.role || 'linear', start: a, end: b, dur: b - a });
+    } }
+    segments.sort((x, y) => x.start - y.start || x.end - y.end);
+    const durs = segments.map(x => x.dur); const minDur = durs.length ? Math.min(...durs) : 0, maxDur = durs.length ? Math.max(...durs) : 0;
+    for (const g of segments) { g.pace = g.dur < 2 ? 'fast' : g.dur < 4.5 ? 'mid' : 'slow'; g.intensity = maxDur > minDur ? Math.round((maxDur - g.dur) / (maxDur - minDur) * 1000) / 1000 : 0.5; }
+    const gaps = []; let cur = opts.from !== undefined ? opts.from : 0;
+    for (const g of segments) { if (g.start - cur > tol) gaps.push({ from: cur, to: g.start, seconds: Math.round((g.start - cur) * 1000) / 1000, beforeId: g.pageId }); cur = Math.max(cur, g.end); }
+    const songEnd = +opts.songEnd || 0;
+    if (songEnd - cur > tol && segments.length) gaps.push({ from: cur, to: songEnd, seconds: Math.round((songEnd - cur) * 1000) / 1000, beforeId: '' });
+    return { segments, gaps, end: Math.max(cur, songEnd), minDur, maxDur, avgDur: durs.length ? durs.reduce((x, y) => x + y, 0) / durs.length : 0 };
+  }
   function normScene(s, i) {
     s = s && typeof s === 'object' ? s : {};
     const pages = Array.isArray(s.pages) ? s.pages : Array.isArray(s.shots) ? s.shots : [];
-    return {
+    const sc = {
       id: s.id ? String(s.id) : uid('s'),
       title: s.title ? String(s.title) : 'Scene ' + (i + 1),
       color: /^#[0-9a-f]{6}$/i.test(s.color || '') ? s.color : SCENE_COLORS[i % SCENE_COLORS.length],
@@ -367,6 +396,8 @@
       characters: normCastRefs(s.characters),
       pages: pages.map(normPage)
     };
+    if (s.palette !== undefined) { const pl = normPalette(s.palette); if (pl) sc.palette = pl; } // v5.4: optional, absent stays absent
+    return sc;
   }
 
   /** v4 storyline: {id, name, color, notes}. "colour" is accepted as an alias of "color". */
@@ -2154,6 +2185,6 @@
     return out;
   }
 
-  const api = { PREVIS_MOVES, PREVIS_TRANSITIONS, normPrevis, normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
+  const api = { normHex, normPalette, pacing, PREVIS_MOVES, PREVIS_TRANSITIONS, normPrevis, normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SB = api;
 })(typeof self !== 'undefined' ? self : this);

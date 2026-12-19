@@ -123,6 +123,7 @@
     <div id="plCaption"></div>
     <div id="plInfo"></div>
     <div id="plFx" hidden></div>
+    <div id="plWipe" hidden><video id="plWipeB" playsinline muted></video><video id="plWipeA" playsinline muted></video><div id="plWipeDiv" title="Drag to move the wipe"><span></span></div><span class="wl a" id="plWipeLA"></span><span class="wl b" id="plWipeLB"></span></div>
   </div>
   <div class="pl-bar">
     <button id="plPrev" title="Previous (←)">⏮</button>
@@ -130,6 +131,8 @@
     <button id="plNext" title="Next (→)">⏭</button>
     <div id="plProgress"><div id="plFill"></div><div id="plTicks"></div></div>
     <span id="plTime">0:00 / 0:00</span>
+    <button id="plWipeBtn" hidden title="Before/After wipe between two video takes of this page">◧ Before/After</button>
+    <span id="plWipeSel" hidden><select id="plWipeSelA" title="Before (left)"></select><select id="plWipeSelB" title="After (right)"></select></span>
     <label class="chk"><input type="checkbox" id="plCaptions" checked> lyrics</label>
     <label class="chk" title="Play the song from the project audio"><input type="checkbox" id="plSong" checked> song</label>
     <label class="chk" title="Seek the song to each page's own timecode"><input type="checkbox" id="plSync"> page timecodes</label>

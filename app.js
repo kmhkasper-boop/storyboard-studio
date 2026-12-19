@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.3';
+  const APP_VERSION = 'v5.4';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -421,10 +421,33 @@
     if (!old) return;
     const nc = cardEl(findPage(id).page, pageNumber(id)); const tabs = old.querySelector('.alt-tabs'); if (tabs) nc.prepend(tabs); old.replaceWith(nc);
   }
+  /** v5.4: scene palette controls (scene.palette {base, accent}; only written when set). */
+  function paletteCtl(s) {
+    const pal = s.palette || {};
+    const setPal = (k, v) => { const sc0 = doc.scenes.find(x => x.id === s.id); if (((sc0 && sc0.palette) || {})[k] === (v || undefined)) return;
+      mutate(d => { const sc = d.scenes.find(x => x.id === s.id); if (!sc) return; const o = Object.assign({}, sc.palette || {}); if (v) o[k] = v; else delete o[k]; const n = S.normPalette(o); if (n) sc.palette = n; else delete sc.palette; }); };
+    const one = (k, lbl, def) => {
+      const pick = el('input', { type: 'color', class: 'pal-pick pal-' + k + (pal[k] ? '' : ' unset'), 'data-field': 'palette-' + k, value: pal[k] || def, title: lbl + ' colour' + (pal[k] ? ' ' + pal[k] : ' (not set)') });
+      pick.addEventListener('change', () => setPal(k, pick.value));
+      const hex = el('input', { class: 'pal-hex', 'data-field': 'palette-' + k + '-hex', value: pal[k] || '', placeholder: lbl, title: lbl + ' hex (#rrggbb)' });
+      hex.addEventListener('change', () => { const h = S.normHex(hex.value); if (hex.value.trim() && !h) { toast(lbl + ' must be a hex colour like #1a2b3c'); hex.value = pal[k] || ''; return; } setPal(k, h); });
+      return el('span', { class: 'pal-one' }, pick, hex);
+    };
+    return el('span', { class: 'pal-ctl' + (s.palette ? ' set' : ''), title: 'Scene palette (colour script) — read by the C++ relight / post-fix scripts as scene.palette' },
+      el('span', { class: 'pal-lbl muted' }, 'Palette'), one('base', 'Base', '#202838'), one('accent', 'Accent', '#ff6b35'),
+      s.palette ? el('button', { class: 'pal-clear', 'data-field': 'palette-clear', title: 'Clear the scene palette', onclick: (e) => { e.stopPropagation(); mutate(d => { const sc = d.scenes.find(x => x.id === s.id); if (sc) delete sc.palette; }); } }, '✕') : null);
+  }
+  function colorScriptStrip() {
+    const sc = S.activeDoc(doc).scenes.filter(s => s.active !== false); if (!sc.some(s => s.palette)) return null;
+    return el('div', { class: 'color-script', title: 'Colour script: scene palettes across the song' }, el('span', { class: 'muted cs-lbl' }, 'Colour script'),
+      sc.map(s => el('button', { class: 'cs-sw' + (s.palette ? '' : ' none'), dataset: { id: s.id }, title: s.title + (s.palette ? ' · ' + [s.palette.base, s.palette.accent].filter(Boolean).join(' / ') : ' · no palette'), onclick: () => { const t = document.getElementById('scene-' + s.id); if (t) t.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
+        style: s.palette ? { background: 'linear-gradient(90deg,' + (s.palette.base || s.palette.accent) + ' 0 65%,' + (s.palette.accent || s.palette.base) + ' 65% 100%)' } : {} })));
+  }
   function renderBoard() {
     sortables.splice(0).forEach(x => x.destroy());
     const board = $('#board'); const scrollTop = $('#main').scrollTop;
     board.innerHTML = ''; board.classList.toggle('hide-text', !prefs.showText);
+    { const cs = colorScriptStrip(); if (cs) board.append(cs); }
     const labels = S.pageLabels(doc); const items = S.sceneItems(doc); const baseScreen = S.timeline(doc).screen;
     const sceneSection = (s, si, inGroup) => {
       const grid = el('div', { class: 'grid', dataset: { scene: s.id } });
@@ -449,7 +472,7 @@
       const off = s.active === false; const hideBody = s.collapsed || (off && !peek.has(s.id));
       const sec = el('section', { class: 'scene' + (hideBody ? ' collapsed' : '') + (off ? ' alt-off' : '') + (inGroup ? ' in-slot' : ' bitem'), id: 'scene-' + s.id, dataset: { id: s.id, ids: s.id }, style: { '--sc': s.color } },
         el('div', { class: 'scene-head' },
-          inGroup ? null : el('span', { class: 'grip', title: 'Drag to reorder scenes' }, '⠿'), color, title,
+          inGroup ? null : el('span', { class: 'grip', title: 'Drag to reorder scenes' }, '⠿'), color, title, paletteCtl(s),
           el('span', { class: 'meta' }, s.pages.length + ' pages · ' + S.fmtTime(t) + (off ? ' · inactive alternative' : '')),
           el('div', { class: 'tools' },
             off ? el('button', { class: 'sc-peek', title: 'Show or hide this alternative', onclick: () => { peek.has(s.id) ? peek.delete(s.id) : peek.add(s.id); renderBoard(); } }, peek.has(s.id) ? 'hide' : 'show') : el('button', { title: 'Collapse/expand', onclick: () => mutate(d => { const x = d.scenes.find(x => x.id === s.id); x.collapsed = !x.collapsed; }) }, s.collapsed ? '▸' : '▾'),
@@ -459,6 +482,7 @@
             el('button', { title: 'Add an alternative of this scene (duplicate as an inactive alternative)', class: 'sc-alt', onclick: () => addSceneAltUI(s.id) }, '⇄ Alt'),
             el('button', { title: 'Duplicate scene', onclick: () => duplicateScene(s.id) }, '⧉'),
             el('button', { title: 'Delete scene', class: 'danger', onclick: () => deleteScene(s.id) }, '🗑'))),
+        s.palette ? el('div', { class: 'pal-strip', title: 'Scene palette' + (s.palette.base ? ' · base ' + s.palette.base : '') + (s.palette.accent ? ' · accent ' + s.palette.accent : ''), style: { background: 'linear-gradient(90deg,' + (s.palette.base || s.palette.accent) + ' 0 70%,' + (s.palette.accent || s.palette.base) + ' 70% 100%)' } }) : null,
         s.notes ? el('div', { class: 'muted', style: { margin: '-2px 0 8px 30px', fontSize: '12.5px', whiteSpace: 'pre-wrap' } }, s.notes) : null,
         grid);
       sec.querySelector('.scene-head').addEventListener('click', (e) => { if (e.target.closest('input,button,select,textarea,.grip')) return; selectScene(s.id); });
@@ -689,6 +713,20 @@
     const swEls = tl.switches.map(s => el('div', { class: 'ev-switch', style: { left: x(s.at) + 'px' }, title: 'Storyline switch at ' + S.fmtTime(s.at, true) }));
     for (const bt of doc.downbeats || []) if (bt >= t0 && bt <= t1) ruler.append(el('span', { class: 'ev-beat down', style: { left: x(bt) + 'px' }, title: 'Downbeat ' + S.fmtTime(bt, true) }));
     for (const bt of doc.beats || []) if (bt >= t0 && bt <= t1) ruler.append(el('span', { class: 'ev-beat', style: { left: x(bt) + 'px' }, title: 'Beat ' + S.fmtTime(bt, true) }));
+    { // v5.4: pacing / cut-rhythm strip + red song gaps along the bottom of the ruler
+      const pc = S.pacing(doc, { songEnd: (ep.song && ep.song.seconds) || 0 });
+      const strip = el('div', { class: 'ev-pacing' });
+      const stop = (e) => e.stopPropagation();
+      for (const sg of pc.segments) { if (sg.end < t0 || sg.start > t1) continue;
+        const d = el('div', { class: 'pc-seg pc-' + sg.pace + (sg.pageId === selected ? ' sel' : ''), dataset: { id: sg.pageId }, style: { left: x(sg.start) + 'px', width: Math.max(2, sg.dur * pps - 1) + 'px', '--pi': String(sg.intensity) },
+          title: 'Page ' + sg.label + (sg.title ? ' · ' + sg.title : '') + '\n' + S.fmtTime(sg.start, true) + '–' + S.fmtTime(sg.end, true) + ' · ' + (Math.round(sg.dur * 100) / 100) + ' s (' + sg.pace + ')' });
+        d.addEventListener('pointerdown', stop); d.addEventListener('mousedown', stop);
+        d.addEventListener('click', (e) => { e.stopPropagation(); select(sg.pageId); epSeek(sg.start); }); strip.append(d); }
+      for (const g of pc.gaps) { if (g.to < t0 || g.from > t1) continue;
+        const d = el('div', { class: 'pc-gap', style: { left: x(g.from) + 'px', width: Math.max(3, (g.to - g.from) * pps) + 'px' }, title: '⚠ Gap: nothing covers ' + S.fmtTime(g.from, true) + '–' + S.fmtTime(g.to, true) + ' (' + (Math.round(g.seconds * 100) / 100) + ' s)' });
+        d.addEventListener('pointerdown', stop); d.addEventListener('mousedown', stop); d.addEventListener('click', (e) => { e.stopPropagation(); epSeek(g.from); }); strip.append(d); }
+      ruler.append(strip);
+    }
     const track = el('div', { class: 'ev-track', style: { width: W + 'px' } }, ruler, capLane(W, x, pps), el('div', { class: 'ev-lanes' }, laneEls, gapEls, swEls), E.wave, E.ph);
     const capOn = !doc.captions || doc.captions.enabled !== false;
     const capName = el('div', { class: 'ev-name ev-capname' }, el('span', { class: 'ev-lname' }, '💬 Captions'), el('button', { class: 'ev-cadd2', title: 'New caption at the playhead', onclick: (e) => { e.stopPropagation(); capAdd(); } }, '+'));
@@ -3399,11 +3437,61 @@
     };
     next();
   }
+  // ---------- v5.4: Before/After take wipe ----------
+  const wp = { on: false, pos: 50, a: -1, b: -1, pageId: null, token: 0 };
+  const videoTakes = (p) => ((p && p.takes) || []).map((t, i) => ({ t, i })).filter(x => S.isVideoMedia(x.t));
+  const takeName = (x) => x ? ((x.t.tool ? S.toolLabel(x.t.tool) : '') || x.t.version || x.t.name || ('Take ' + (x.i + 1))) : '';
+  const takeOpt = (x) => 'T' + (x.i + 1) + ' · ' + (x.t.version || x.t.name || x.t.path || '') + (x.t.tool ? ' · ' + S.toolLabel(x.t.tool) : '');
+  function wipeUpdate(p) {
+    const vt = videoTakes(p); const btn = $('#plWipeBtn');
+    btn.hidden = vt.length < 2;
+    if (vt.length < 2) { if (wp.on) wipeExit(); wp.pageId = p ? p.id : null; return; }
+    if (wp.pageId !== p.id) {
+      wp.pageId = p.id; const pk = vt.find(x => x.t.pick) || vt[vt.length - 1]; wp.b = pk.i;
+      const k = vt.indexOf(pk); wp.a = (k > 0 ? vt[k - 1] : vt[1]).i;
+      const fill = (sel, v) => { sel.innerHTML = ''; vt.forEach(x => sel.append(el('option', { value: String(x.i) }, takeOpt(x)))); sel.value = String(v); };
+      fill($('#plWipeSelA'), wp.a); fill($('#plWipeSelB'), wp.b);
+    }
+    if (wp.on) wipeLoad();
+  }
+  async function wipeLoad() {
+    const p = pl.seq[pl.i]; if (!p) return; const tok = ++wp.token;
+    const side = async (idx, vid, lab, pre) => {
+      const t = p.takes[idx]; if (!t) return; const segs = await epSegsFor(p, S.takeKey(t, idx)); if (tok !== wp.token) return;
+      const sg = segs && segs[0]; const src = sg && sg.kind === 'video' ? usable(sg.srcs || [])[0] : null;
+      if (src && vid.getAttribute('src') !== src) vid.src = src; if (!src) vid.removeAttribute('src');
+      $(lab).textContent = pre + ': ' + takeName({ t, i: idx });
+    };
+    await Promise.all([side(wp.a, $('#plWipeA'), '#plWipeLA', 'Before'), side(wp.b, $('#plWipeB'), '#plWipeLB', 'After')]);
+    wipeSync(true);
+  }
+  function wipePos(v) { wp.pos = Math.max(0, Math.min(100, v)); $('#plWipeA').style.clipPath = 'inset(0 ' + (100 - wp.pos) + '% 0 0)'; $('#plWipeDiv').style.left = wp.pos + '%'; }
+  function wipeSync(force) {
+    if (!wp.on) return; const v = $('#plVid');
+    const t = (!v.hidden && v.readyState >= 1) ? v.currentTime : (pl.sourceOff || 0) + pl.elapsed;
+    for (const w of [$('#plWipeA'), $('#plWipeB')]) {
+      if (w.readyState >= 1) { const tt = isFinite(w.duration) ? Math.min(t, Math.max(0, w.duration - 0.05)) : t; if (force || (!w.seeking && Math.abs(w.currentTime - tt) > 0.25)) { try { w.currentTime = tt; } catch { } } }
+      if (pl.playing && w.paused && !w.ended) w.play().catch(() => {}); else if (!pl.playing && !w.paused) w.pause();
+    }
+  }
+  function wipeEnter() { const p = pl.seq[pl.i]; if (videoTakes(p).length < 2) return; wp.on = true; $('#plWipe').hidden = false; $('#plWipeSel').hidden = false; $('#plWipeBtn').classList.add('on'); wipePos(wp.pos); wipeLoad(); }
+  function wipeExit() { wp.on = false; wp.token++; $('#plWipe').hidden = true; $('#plWipeSel').hidden = true; $('#plWipeBtn').classList.remove('on'); for (const w of [$('#plWipeA'), $('#plWipeB')]) { w.pause(); w.removeAttribute('src'); w.load(); } }
+  $('#plWipeBtn').onclick = () => (wp.on ? wipeExit() : wipeEnter());
+  $('#plWipeSelA').onchange = () => { wp.a = +$('#plWipeSelA').value; wipeLoad(); };
+  $('#plWipeSelB').onchange = () => { wp.b = +$('#plWipeSelB').value; wipeLoad(); };
+  $('#plWipeDiv').addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation(); const st = $('#plWipe').getBoundingClientRect();
+    const mv = (ev) => wipePos((ev.clientX - st.left) / st.width * 100);
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); mv(e);
+  });
+  $('#plVid').addEventListener('seeked', () => wipeSync(true));
   async function showStep(i, offset) {
     pl.i = i; pl.elapsed = offset || 0; pl.seg = -1;
     const it = pl.editMode ? pl.items[i] : null;
     const b = it ? it.block : null;
     const p = pl.seq[i];
+    wipeUpdate(p);
     pl.sourceOff = b ? (b.sourceIn || 0) + Math.max(0, it.from - b.start) : 0;
     const stage = $('#player .stage');
     if (!p) {
@@ -3492,7 +3580,7 @@
     if (pl.elapsed >= stepD) {
       if (pl.i + 1 >= pl.seq.length) { pl.elapsed = stepD; updateBar(); pause(); $('#plInfo').textContent += ' · end'; return; }
       pl.t0 = now; showStep(pl.i + 1, 0);
-    } else { renderSegment(false); if (!$('#plSync').checked || pl.editMode) syncAudio(false); }
+    } else { renderSegment(false); if (!$('#plSync').checked || pl.editMode) syncAudio(false); wipeSync(false); }
     updateBar(); plDrawCaptions(); pl.raf = requestAnimationFrame(tick);
   }
   function updateBar() {
@@ -3506,15 +3594,15 @@
     const v = $('#plVid'); const sg = pl.segs[pl.seg];
     if (!v.hidden && sg && sg.speed > 0) { v.muted = songOn(); v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }
     $('#plImg').style.animationPlayState = 'running';
-    syncAudio(true); plDrawCaptions(); cancelAnimationFrame(pl.raf); pl.raf = requestAnimationFrame(tick);
+    syncAudio(true); plDrawCaptions(); wipeSync(true); cancelAnimationFrame(pl.raf); pl.raf = requestAnimationFrame(tick);
   }
   function pause() {
     pl.playing = false; $('#plToggle').textContent = '▶'; cancelAnimationFrame(pl.raf);
-    $('#plVid').pause(); $('#plAudio').pause(); $('#plImg').style.animationPlayState = 'paused'; plDrawCaptions();
+    $('#plVid').pause(); $('#plAudio').pause(); $('#plImg').style.animationPlayState = 'paused'; plDrawCaptions(); wipeSync(true);
   }
   function stepTo(i) { i = Math.max(0, Math.min(pl.seq.length - 1, i)); pl.t0 = performance.now(); showStep(i, 0); updateBar(); }
   function closePlayer() {
-    pause(); $('#player').hidden = true; drawStageCaptions($('#plCapCv'), 0, false); $('#plVid').removeAttribute('src'); $('#plVid').load();
+    pause(); if (wp.on) wipeExit(); wp.pageId = null; $('#player').hidden = true; drawStageCaptions($('#plCapCv'), 0, false); $('#plVid').removeAttribute('src'); $('#plVid').load();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     const cur = pl.seq[pl.i]; if (cur) select(cur.id);
   }
@@ -4037,5 +4125,6 @@
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
   window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, makeZipStored, helperHealth };
+  Object.defineProperty(window.__sb, 'wipe', { get: () => ({ on: wp.on, pos: wp.pos, a: wp.a, b: wp.b, pageId: wp.pageId }) }); window.__sb.wipeEnter = wipeEnter; window.__sb.wipeExit = wipeExit; window.__sb.pacing = () => S.pacing(doc, { songEnd: (ep.song && ep.song.seconds) || 0 });
   init();
 })();

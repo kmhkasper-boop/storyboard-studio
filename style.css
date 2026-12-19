@@ -561,3 +561,31 @@ body.ql-on{overflow:hidden}
 .previs-row.set{border-left:3px solid var(--st-previs);padding-left:6px}
 .previs-accent-in{display:flex;gap:6px;align-items:center}
 .previs-accent-in input[type=color]{width:34px;height:28px;padding:0;border:none;background:none}
+
+/* v5.4: pacing strip, scene palette, before/after wipe */
+.ev-ruler{height:34px}.ev-name.ruler-pad{height:34px}
+.ev-pacing{position:absolute;left:0;right:0;bottom:1px;height:8px;pointer-events:none}
+.ev-pacing>div{position:absolute;top:0;height:8px;pointer-events:auto;cursor:pointer;border-radius:2px}
+.pc-seg{background:hsl(calc(210 - var(--pi,.5) * 180) 80% calc(38% + var(--pi,.5) * 20%));opacity:.9}
+.pc-seg:hover,.pc-seg.sel{opacity:1;outline:1px solid #fff}
+.pc-gap{background:repeating-linear-gradient(45deg,#ff3b3b 0 4px,#a10000 4px 8px)!important;height:8px;box-shadow:0 0 0 1px #ff3b3b}
+.pal-ctl{display:inline-flex;align-items:center;gap:4px;margin-left:6px;font-size:11.5px}
+.pal-one{display:inline-flex;align-items:center;gap:2px}
+.pal-pick{width:22px;height:20px;padding:0;border:0;background:none;cursor:pointer}
+.pal-pick.unset{opacity:.35;outline:1px dashed var(--mut);outline-offset:-2px}
+.pal-hex{width:5.6em;font-size:11px;padding:2px 4px}
+.pal-clear{padding:0 5px}
+.pal-strip{height:5px;border-radius:3px;margin:-4px 0 8px 30px;max-width:340px}
+.color-script{display:flex;align-items:center;gap:3px;margin:0 0 10px;flex-wrap:wrap}
+.color-script .cs-lbl{font-size:11px;margin-right:4px}
+.cs-sw{width:34px;height:12px;border-radius:3px;border:1px solid #ffffff33;padding:0;cursor:pointer}
+.cs-sw.none{background:repeating-linear-gradient(45deg,#ffffff10 0 3px,transparent 3px 6px)}
+#plWipe{position:absolute;inset:0;z-index:1;background:#000}
+#plWipe video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#plWipeDiv{position:absolute;top:0;bottom:0;left:50%;width:22px;margin-left:-11px;cursor:ew-resize;z-index:2;touch-action:none}
+#plWipeDiv span{position:absolute;left:10px;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 6px #000}
+#plWipe .wl{position:absolute;top:10px;font-size:12px;background:#000a;color:#fff;padding:2px 7px;border-radius:4px;z-index:2}
+#plWipe .wl.a{left:10px}#plWipe .wl.b{right:10px}
+#player .stage #plCapCv,#player .stage #plCaption,#player .stage #plInfo,#player .stage #plFx{z-index:3}
+#plWipeBtn.on{background:#3a7bff;color:#fff}
+#plWipeSel select{font-size:11.5px;max-width:170px;margin-left:4px}
