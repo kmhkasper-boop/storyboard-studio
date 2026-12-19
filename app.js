@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.4';
+  const APP_VERSION = 'v5.5';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -1995,6 +1995,52 @@
       return { blob, filename, format: 'webm', frames: totalFrames, uniqueFrames: totalFrames, width: W, height: H, fps };
     }
 
+    if (format === 'prores') {
+      // v5.5: ProRes 4444 Alpha (.mov) via the Mac Local Helper (deduplicated PNG frames → POST /api/captions-prores4444)
+      const token = (opts.token || '').trim() || (() => { try { return localStorage.getItem(HELPER_TOKEN_KEY) || ''; } catch { return ''; } })();
+      if (!token) throw new Error('Paste the Mac Helper token first (copy-token.command).');
+      const keyIds = new Map(); const uniqueFrames = {}; const frameOrder = [];
+      const toB64 = () => new Promise((res, rej) => cv.toBlob(b => b ? b.arrayBuffer().then(ab => res(bytesToB64(new Uint8Array(ab))), rej) : rej(new Error('PNG encode failed')), 'image/png'));
+      for (let f = 0; f < totalFrames; f++) {
+        if (signal.cancelled) return null;
+        const t = startT + f / fps;
+        const fr = S.captionFrame(caps, t);
+        const key = S.captionFrameKey(fr);
+        let id = keyIds.get(key);
+        if (!id) {
+          g.clearRect(0, 0, W, H);
+          if (fr) drawCaptionOnCtx(g, W, H, caps, t);
+          id = 'k' + keyIds.size; keyIds.set(key, id);
+          uniqueFrames[id] = await toB64();
+        }
+        frameOrder.push(id);
+        if (f % 6 === 0 || f === totalFrames - 1) {
+          onProgress(0.4 * ((f + 1) / totalFrames), 'Rendering frame ' + (f + 1) + ' / ' + totalFrames + ' (' + keyIds.size + ' unique PNGs)…');
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+      onProgress(0.42, 'Sending ' + keyIds.size + ' unique frames to the Mac Helper…');
+      const hdr = { 'Content-Type': 'application/json', 'X-Helper-Token': token };
+      const r = await fetch(helperBase() + '/api/captions-prores4444', { method: 'POST', headers: hdr, body: JSON.stringify({ title: doc.title || 'Storyboard', fps, outputDir: (opts.outputDir || '').trim(), uniqueFrames, frameOrder }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401) throw new Error('The helper token is missing or wrong (401). Copy it again with copy-token.command.');
+      if (r.status === 404) throw new Error('This Mac Helper is too old — install Mac Helper v4.2.0.');
+      if (!r.ok) throw new Error(j.error || ('Helper error ' + r.status));
+      let st = null;
+      for (;;) {
+        if (signal.cancelled) return null;
+        await new Promise(res => setTimeout(res, 300));
+        const pr = await fetch(helperBase() + '/api/job/' + encodeURIComponent(j.jobId), { headers: { 'X-Helper-Token': token }, cache: 'no-store' });
+        st = await pr.json().catch(() => ({}));
+        if (!pr.ok) throw new Error(st.error || ('Helper error ' + pr.status));
+        onProgress(0.45 + 0.55 * (st.progress || 0), 'Encoding ProRes 4444 · frame ' + (st.done || 0) + ' / ' + (st.total || totalFrames) + '…');
+        if (st.status !== 'running') break;
+      }
+      if (st.status === 'error') throw new Error(st.error || 'ProRes export failed');
+      const res = st.result || st;
+      onProgress(1, 'Done! Saved ' + res.outputPath);
+      return { filename: res.outputPath.split('/').pop(), outputPath: res.outputPath, sizeBytes: res.sizeBytes, format: 'prores', frames: res.frames, uniqueFrames: res.uniqueFrames, width: W, height: H, fps };
+    }
     // PNG Sequence (.zip) with duplicate-frame caching
     const dir = safeTitle + '_Captions_' + fps + 'fps';
     const pngCache = new Map();
@@ -2043,7 +2089,15 @@
     onProgress(1, 'Done! Downloaded ' + filename + ' (' + totalFrames + ' frames, ' + uniqueCount + ' unique)');
     return { blob, filename, format: 'png-zip', frames: totalFrames, uniqueFrames: uniqueCount, width: W, height: H, fps };
   }
-  function evExportCaptionsAlphaDialog() {
+  function bytesToB64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+  /** v5.5: one-line ffmpeg command converting an unzipped PNG caption folder into ProRes 4444 alpha. */
+  function proresCommand(fps, title) {
+    const safe = (title || 'Storyboard').replace(/[\\/:*?"<>|]/g, '-').trim() || 'Storyboard';
+    const dir = safe + '_Captions_' + fps + 'fps';
+    const rate = Math.abs(fps - 23.976) < 0.01 ? '24000/1001' : Math.abs(fps - 29.97) < 0.01 ? '30000/1001' : String(fps);
+    return 'cd ~/Downloads/' + shellQuote(dir) + ' && ffmpeg -framerate ' + rate + ' -i caption_%06d.png -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le -vendor apl0 -movflags +faststart ' + shellQuote('../' + safe + ' - Captions Alpha (' + fps + 'fps).mov');
+  }
+  function evExportCaptionsAlphaDialog(opts0) {
     if (!doc) return;
     if (ep.playing) epPause();
     const cues = (doc.captions && doc.captions.cues) || [];
@@ -2054,7 +2108,43 @@
     const hasIO = ep.inT !== null && ep.outT !== null && ep.outT > ep.inT;
     const fmtSel = el('select', { id: 'capAlphaFmt' },
       el('option', { value: 'png-zip' }, 'Transparent PNG Sequence (.zip) · recommended for DaVinci Resolve'),
-      el('option', { value: 'webm' }, 'Transparent WebM (VP9 Alpha) · real-time'));
+      el('option', { value: 'webm' }, 'Transparent WebM (VP9 Alpha) · real-time'),
+      el('option', { value: 'prores' }, 'ProRes 4444 Alpha (.mov) — DaVinci Resolve (Mac Helper)'));
+    // v5.5: Mac Helper panel for ProRes 4444
+    const prTok = el('input', { id: 'capPrToken', type: 'password', placeholder: 'Paste helper token (copy-token.command)', autocomplete: 'off', style: { flex: '1' } });
+    try { prTok.value = localStorage.getItem(HELPER_TOKEN_KEY) || ''; } catch { }
+    prTok.addEventListener('change', () => { try { if (prTok.value.trim()) localStorage.setItem(HELPER_TOKEN_KEY, prTok.value.trim()); } catch { } });
+    const prDir = el('input', { id: 'capPrDir', type: 'text', placeholder: 'Blank = save to ~/Desktop (or e.g. /Volumes/T7/Project/Exports)', style: { flex: '1' } });
+    try { prDir.value = localStorage.getItem('sb.proresDir') || ''; } catch { }
+    prDir.addEventListener('change', () => { try { localStorage.setItem('sb.proresDir', prDir.value.trim()); } catch { } });
+    const prBadge = el('div', { id: 'capPrBadge', class: 'mp-badge' }, 'Checking Mac Helper…');
+    const cmd = proresCommand(doc.fps || 24, doc.title);
+    const cmdBox = el('code', { id: 'capPrCmd', style: { display: 'block', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: '11px', padding: '6px', background: 'rgba(0,0,0,.3)', borderRadius: '4px' } }, cmd);
+    const copyBtn = el('button', { id: 'capPrCopy', type: 'button', onclick: () => { try { navigator.clipboard.writeText(cmd); } catch { } lastCopied = cmd; toast('ffmpeg command copied — export the PNG Sequence (.zip), unzip it in Downloads, paste into Terminal'); } }, '📋 Copy ffmpeg command');
+    const prFallback = el('div', { id: 'capPrFallback', hidden: true },
+      el('p', { class: 'muted', style: { fontSize: '12px' } }, 'Install or open the updated Mac Helper v4.2.0 (Podcast-Studio-Helper-Mac.zip) to export straight to .mov — or export the PNG Sequence (.zip), unzip it in Downloads and run this in Terminal:'),
+      cmdBox, el('div', { style: { marginTop: '6px' } }, copyBtn));
+    const prPanel = el('div', { id: 'capPrPanel', hidden: true },
+      prBadge,
+      el('div', { class: 'mp4-row' }, el('label', null, 'Helper token'), prTok),
+      el('div', { class: 'mp4-row' }, el('label', null, 'Save to folder'), prDir),
+      prFallback);
+    let prOk = false;
+    const prCheck = async () => {
+      const h = await helperHealth();
+      prOk = !!(h && ((h.capabilities && h.capabilities.captions_prores4444) || h.captionsProres4444) && !S.versionNewer('4.2.0', h.version));
+      if (prOk) { prBadge.className = 'mp-badge ok'; prBadge.textContent = '● Mac Helper connected (v' + h.version + ') — ProRes 4444 alpha ready'; }
+      else if (h) { prBadge.className = 'mp-badge warn'; prBadge.textContent = 'Mac Helper v' + h.version + ' is too old for ProRes export — install Mac Helper v4.2.0.'; }
+      else { prBadge.className = 'mp-badge off'; prBadge.textContent = '○ Mac Helper not running — open Podcast Studio Helper (v4.2.0).'; }
+      prFallback.hidden = prOk; syncFmt();
+    };
+    const syncFmt = () => {
+      const pr = fmtSel.value === 'prores';
+      prPanel.hidden = !pr;
+      if (!running) goBtn.disabled = pr && !prOk;
+      goBtn.textContent = pr ? 'Export ProRes .mov' : 'Export Alpha';
+    };
+    fmtSel.addEventListener('change', () => { syncFmt(); if (fmtSel.value === 'prores') prCheck(); });
     const d4k = mp4Dimensions(doc.aspect, 2160), d1080 = mp4Dimensions(doc.aspect, 1080), d720 = mp4Dimensions(doc.aspect, 720);
     const resSel = el('select', { id: 'capAlphaRes' },
       el('option', { value: '2160' }, '4K UHD (' + d4k.w + '×' + d4k.h + ')'),
@@ -2068,6 +2158,7 @@
     const progWrap = el('div', { class: 'mp4-prog', hidden: true }, progBar, status);
     const signal = { cancelled: false }; let running = false;
     const goBtn = el('button', { id: 'capAlphaGo', class: 'primary' }, 'Export Alpha');
+    // (v5.5 ProRes panel wired below)
     const cancelBtn = el('button', { id: 'capAlphaCancel' }, 'Cancel');
     cancelBtn.onclick = () => { if (running) { signal.cancelled = true; status.textContent = 'Cancelling…'; } else closeModal(); };
     goBtn.onclick = async () => {
@@ -2078,23 +2169,27 @@
           format: fmtSel.value,
           resolution: +resSel.value,
           range: rangeSel.value,
+          token: prTok.value, outputDir: prDir.value,
           signal,
           onProgress: (p, msg) => { progBar.value = p; status.textContent = msg; }
         });
         if (signal.cancelled) status.textContent = 'Export cancelled.';
+        else if (out && out.format === 'prores') { status.textContent = '✅ Saved ProRes 4444 alpha: ' + out.outputPath + ' (' + out.frames + ' frames, ' + out.uniqueFrames + ' unique, ' + (out.sizeBytes / 1048576).toFixed(1) + ' MB)'; status.dataset.path = out.outputPath; toast('🎞 Saved ' + out.outputPath, 8000); }
         else if (out) { toast('🎞 Exported ' + out.filename); setTimeout(() => closeModal(), 600); }
       } catch (e) { status.textContent = '⚠ Export failed: ' + (e && e.message ? e.message : e); toast('Alpha export failed: ' + (e && e.message ? e.message : e), 6000); }
-      finally { running = false; goBtn.disabled = false; fmtSel.disabled = false; resSel.disabled = false; rangeSel.disabled = false; }
+      finally { running = false; goBtn.disabled = false; fmtSel.disabled = false; resSel.disabled = false; rangeSel.disabled = false; syncFmt(); }
     };
-    modal(el('div', { class: 'mp4-modal' },
+    modal(el('div', { class: 'mp4-modal', id: 'capAlphaDialog' },
       el('h2', null, '🎞 Export Captions Overlay (Alpha)'),
       el('p', { class: 'muted' }, (doc.fps || 24) + ' fps · ' + cues.length + ' caption cues · full RGBA transparency (no background).'),
       el('div', { class: 'mp4-row' }, el('label', null, 'Format'), fmtSel),
       el('div', { class: 'mp4-row' }, el('label', null, 'Resolution'), resSel),
       el('div', { class: 'mp4-row' }, el('label', null, 'Range'), rangeSel),
+      prPanel,
       el('p', { class: 'muted', style: { fontSize: '12px' } }, 'Tip: Unzip and drag the folder into DaVinci Resolve\'s Media Pool — it imports as a single ' + (doc.fps || 24) + ' fps transparent clip to drop on V2 above your master!'),
       progWrap,
       el('div', { class: 'modal-actions' }, cancelBtn, goBtn)));
+    if (opts0 && opts0.format === 'prores') { fmtSel.value = 'prores'; syncFmt(); prCheck(); }
   }
   /** Draw the captions for ep.t on the monitor canvas (crisp: device pixels, sized to the picture; font size is relative to 1080p). */
   function epDrawCaptions() { ep.capFrame = drawStageCaptions(ep.capCv, ep.t, true); }
