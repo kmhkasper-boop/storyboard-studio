@@ -526,3 +526,10 @@ All four fields are optional top-level fields. The app writes them **only** when
 - Optional `page.previs` (only written when set; boards without it load unchanged):
   `{ "move": "push-in|pull-back|pan-left|pan-right|crane-up|crane-down|drift|static", "transition": "cut|light-leak|wipe|crossfade", "accentColor": "#rrggbb" }`
   Every key is optional; invalid values are dropped, unknown keys are kept.
+
+## v5.3 — C++ previs (optional, backward compatible)
+- Status `previs` ("Previs (C++)") sits between `prompted` and `rendered`: a zero-credit coded previs clip, not an AI render yet.
+- Tools `cppPrevis` ("C++ Previs") and `cppPostfix` ("C++ Post-fix"), both video, usable in imageTool / videoTool / takes[].tool / genLog[].tool.
+- Optional `page.previs` (only written when set; boards without it load unchanged):
+  `{ "move": "push-in|pull-back|pan-left|pan-right|crane-up|crane-down|drift|static", "transition": "cut|light-leak|wipe|crossfade", "accentColor": "#rrggbb" }`
+  Every key is optional; invalid values are dropped, unknown keys are kept.
