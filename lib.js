@@ -7,6 +7,7 @@
   const STATUSES = [
     { id: 'idea', label: 'Idea / text only' },
     { id: 'prompted', label: 'Prompted' },
+    { id: 'previs', label: 'Previs (C++)' }, // v5.3: zero-credit coded previs clip (not an AI render yet)
     { id: 'rendered', label: 'Rendered (image/clip made)' },
     { id: 'picked', label: 'Take picked' },
     { id: 'inEdit', label: 'In edit (Resolve)' },
@@ -14,7 +15,7 @@
     { id: 'cut', label: 'Cut (skipped in play)' }
   ];
   const STATUS_IDS = STATUSES.map(s => s.id);
-  const STATUS_ALIASES = { image: 'rendered', animated: 'picked', video: 'picked', inedit: 'inEdit', 'in-edit': 'inEdit', 'in edit': 'inEdit', edit: 'inEdit', done: 'final', text: 'idea' };
+  const STATUS_ALIASES = { image: 'rendered', animated: 'picked', video: 'picked', inedit: 'inEdit', 'in-edit': 'inEdit', 'in edit': 'inEdit', edit: 'inEdit', done: 'final', text: 'idea', 'previs (c++)': 'previs', cpp: 'previs', 'c++': 'previs', 'c++ previs': 'previs' };
   function normStatus(v) {
     if (STATUS_IDS.includes(v)) return v; const k = String(v || '').trim().toLowerCase();
     return STATUS_ALIASES[k] || STATUS_IDS.find(i => i.toLowerCase() === k) || 'idea';
@@ -22,8 +23,22 @@
   const TOOLS = [
     { id: 'midjourney', label: 'Midjourney', kind: 'image' }, { id: 'nanoBanana', label: 'Nano Banana', kind: 'image' },
     { id: 'imagine', label: 'Grok Imagine', kind: 'both' }, { id: 'seedance', label: 'Seedance', kind: 'video' },
-    { id: 'wan', label: 'Wan', kind: 'video' }, { id: 'kling', label: 'Kling', kind: 'video' }
+    { id: 'wan', label: 'Wan', kind: 'video' }, { id: 'kling', label: 'Kling', kind: 'video' },
+    { id: 'cppPrevis', label: 'C++ Previs', kind: 'video' }, { id: 'cppPostfix', label: 'C++ Post-fix', kind: 'video' } // v5.3
   ];
+  // v5.3: optional page.previs presets for the C++ previs engine (only written when set)
+  const PREVIS_MOVES = ['push-in', 'pull-back', 'pan-left', 'pan-right', 'crane-up', 'crane-down', 'drift', 'static'];
+  const PREVIS_TRANSITIONS = ['cut', 'light-leak', 'wipe', 'crossfade'];
+  function normPrevis(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out = {};
+    const m = String(v.move || '').trim().toLowerCase().replace(/[\s_]+/g, '-'); if (PREVIS_MOVES.includes(m)) out.move = m;
+    const t = String(v.transition || '').trim().toLowerCase().replace(/[\s_]+/g, '-'); if (PREVIS_TRANSITIONS.includes(t)) out.transition = t;
+    let c = String(v.accentColor || '').trim(); if (/^#?[0-9a-f]{3}$/i.test(c)) c = '#' + c.replace('#', '').split('').map(x => x + x).join('');
+    if (/^#?[0-9a-f]{6}$/i.test(c)) out.accentColor = ('#' + c.replace('#', '')).toLowerCase();
+    for (const k of Object.keys(v)) if (!['move', 'transition', 'accentColor'].includes(k) && v[k] !== undefined && v[k] !== null && v[k] !== '') out[k] = JSON.parse(JSON.stringify(v[k])); // keep unknown keys
+    return Object.keys(out).length ? out : null;
+  }
   const toolLabel = (t) => { const x = TOOLS.find(o => o.id === t); return x ? x.label : (t || ''); };
   const LOOK_FIELDS = ['age', 'hair', 'outfit', 'makeup', 'props', 'notes'];
   const ROLES = [
@@ -326,6 +341,7 @@
     out.pool = p.pool === true; // v4: in the pool, not meant for the edit (yet)
     out.altOf = p.altOf ? String(p.altOf) : ''; out.altLabel = p.altLabel ? String(p.altLabel) : ''; out.active = p.active !== false;
     out.characters = normCastRefs(p.characters);
+    if (p.previs !== undefined) { const pv = normPrevis(p.previs); if (pv) out.previs = pv; } // v5.3: optional, absent stays absent
     out.takes = Array.isArray(p.takes) ? p.takes.map(normTake).filter(Boolean) : [];
     out.genLog = Array.isArray(p.genLog) ? p.genLog.filter(g => g && typeof g === 'object').map(normGen) : [];
     out.image = normMedia(p.image);
@@ -334,7 +350,7 @@
       id: c.id ? String(c.id) : uid('c'), by: String(c.by || ''), at: String(c.at || ''), text: String(c.text), done: !!c.done, replyTo: c.replyTo ? String(c.replyTo) : ''
     })) : [];
     // v4.5: keep any field this app doesn't know (Mirrage's own page fields survive a round trip untouched)
-    for (const k of Object.keys(p)) if (!(k in out) && !PAGE_ALIASES.has(k) && p[k] !== undefined) out[k] = JSON.parse(JSON.stringify(p[k]));
+    for (const k of Object.keys(p)) if (!(k in out) && k !== 'previs' && !PAGE_ALIASES.has(k) && p[k] !== undefined) out[k] = JSON.parse(JSON.stringify(p[k]));
     return out;
   }
 
@@ -2138,6 +2154,6 @@
     return out;
   }
 
-  const api = { normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
+  const api = { PREVIS_MOVES, PREVIS_TRANSITIONS, normPrevis, normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SB = api;
 })(typeof self !== 'undefined' ? self : this);

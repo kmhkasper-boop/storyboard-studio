@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.2.1';
+  const APP_VERSION = 'v5.3';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -2105,13 +2105,13 @@
     const copyBtn = (key) => el('button', { class: 'copy-btn', title: 'Copy to clipboard', onclick: (e) => { e.preventDefault(); copyText(findPage(p.id).page[key] || '', 'Prompt copied'); } }, '⧉ copy');
     const promptBlock = (key, toolKey, label, ph) => el('div', { class: 'pblock' },
       field(key, label, { multiline: true, rows: 4, placeholder: ph, extra: copyBtn(key) }),
-      field(toolKey, 'Tool', { list: 'toolList', placeholder: 'midjourney, nanoBanana, imagine, seedance, wan, kling… or any', cls: 'tool' }));
+      field(toolKey, 'Tool', { list: 'toolList', placeholder: 'midjourney, nanoBanana, imagine, seedance, wan, kling, cppPrevis, cppPostfix… or any', cls: 'tool' }));
     const autoLyr = !p.lyrics ? S.lyricsFor(p, doc) : '';
     const body = {
       page: () => [
         editorWarnings(p), altStrip(p, scene),
         el('div', { class: 'row' }, el('div', { class: 'fld' }, el('label', null, 'Status'), statusSel), el('div', { class: 'fld' }, el('label', null, 'Scene'), sceneSel)),
-        storylineRow(p),
+        storylineRow(p), previsRow(p),
         (() => { const u = editUsage()[p.id]; return el('div', { class: 'inedit-row muted' }, u ? ['In edit: ' + u.count + ' clip' + (u.count > 1 ? 's' : '') + ' · first at ' + S.fmtTime(u.firstStart, true) + ' · ' + u.totalDuration + ' s' + (u.trimmed ? ' · trimmed on the timeline' : '') + ' ', el('button', { class: 'copy-btn inedit-go', onclick: () => { const tl = S.editTimeline(doc); const b = tl.blocks.find(x => x.id === p.id && Math.abs(x.start - u.firstStart) < 1e-6) || tl.blocks.find(x => x.id === p.id); const vb = document.querySelector('.seg button[data-view="edit"]'); if (vb) vb.click(); select(p.id, b && b.eid); epSeek(u.firstStart); } }, 'show in edit →')] : (p.pool ? 'Not in the edit (pool)' : p.status === 'cut' ? 'Not in the edit (cut)' : 'Not in the edit')); })(),
         p.status === 'cut' ? el('label', { class: 'bridged-row', title: 'The real edit bridges this page\'s song time (e.g. the neighbours were extended), so the gap check treats it as covered.' }, (() => { const cb = el('input', { type: 'checkbox', class: 'f-bridged' }); cb.checked = !!p.bridged; cb.onchange = () => mutate(() => { findPage(p.id).page.bridged = cb.checked; }); return cb; })(), ' Bridged in the edit (no gap for its song time)') : null,
         el('div', { class: 'row' }, roleSel(p), speedField(p), retimeSel(p)),
@@ -2171,6 +2171,25 @@
     if (gi.gap) w.push('⚠ Song-time gap: nothing covers ' + S.fmtTime(gi.gap.from, true) + ' → ' + S.fmtTime(gi.gap.to, true) + ' (' + (Math.round(gi.gap.seconds * 10) / 10) + ' s) before this page. Fill it, or set the role of an out-of-order page to Insert / Flash-forward / Flashback.');
     if (gi.overlap) w.push('⚠ Overlaps the previous linear page by ' + (Math.round(gi.overlap.seconds * 10) / 10) + ' s of song time.');
     return w.length ? el('div', { class: 'ed-warn' }, w.map(t => el('div', null, t))) : null;
+  }
+  /** v5.3: optional C++ previs presets (page.previs: move / transition / accentColor). Only written when set. */
+  function previsRow(p) {
+    const pv = p.previs || {};
+    const setPv = (k, v) => { const cur = (findPage(p.id).page.previs || {})[k] || ''; if (cur === (v || '')) return; mutate(() => { const x = findPage(p.id).page; const o = Object.assign({}, x.previs || {}); if (v) o[k] = v; else delete o[k]; const n = S.normPrevis(o); if (n) x.previs = n; else delete x.previs; }); };
+    const opt = (list, cur) => [el('option', { value: '' }, '— auto —')].concat(list.map(id => el('option', { value: id }, id)));
+    const mv = el('select', { 'data-field': 'previs-move', title: 'C++ previs camera move (empty = engine picks from Camera text)' }, opt(S.PREVIS_MOVES)); mv.value = pv.move || '';
+    mv.addEventListener('change', () => setPv('move', mv.value));
+    const tr = el('select', { 'data-field': 'previs-transition', title: 'C++ previs transition into this shot' }, opt(S.PREVIS_TRANSITIONS)); tr.value = pv.transition || '';
+    tr.addEventListener('change', () => setPv('transition', tr.value));
+    const col = el('input', { type: 'color', 'data-field': 'previs-accent-picker', value: pv.accentColor || '#ff6b35', title: 'Accent colour' });
+    const hex = el('input', { 'data-field': 'previs-accent', placeholder: '#ff6b35', value: pv.accentColor || '', style: { width: '6.5em' } });
+    col.addEventListener('change', () => setPv('accentColor', col.value));
+    hex.addEventListener('change', () => { const n = S.normPrevis({ accentColor: hex.value }); if (hex.value.trim() && !n) { toast('Accent colour must be a hex like #ff6b35'); hex.value = pv.accentColor || ''; return; } setPv('accentColor', n ? n.accentColor : ''); });
+    const clr = el('button', { class: 'copy-btn previs-clear', 'data-field': 'previs-clear', title: 'Clear all previs presets', onclick: (e) => { e.preventDefault(); mutate(() => { delete findPage(p.id).page.previs; }); } }, 'clear');
+    return el('div', { class: 'row previs-row' + (p.previs ? ' set' : '') },
+      el('div', { class: 'fld' }, el('label', null, 'Previs move (C++)'), mv),
+      el('div', { class: 'fld' }, el('label', null, 'Previs transition'), tr),
+      el('div', { class: 'fld previs-accent' }, el('label', null, 'Accent ', p.previs ? clr : null), el('div', { class: 'previs-accent-in' }, col, hex)));
   }
   function roleSel(p) {
     const sel = el('select', { 'data-field': 'role' }, S.ROLES.map(r => el('option', { value: r.id }, r.label))); sel.value = p.role || 'linear';
