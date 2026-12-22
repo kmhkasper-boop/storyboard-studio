@@ -589,3 +589,18 @@ body.ql-on{overflow:hidden}
 #player .stage #plCapCv,#player .stage #plCaption,#player .stage #plInfo,#player .stage #plFx{z-index:3}
 #plWipeBtn.on{background:#3a7bff;color:#fff}
 #plWipeSel select{font-size:11.5px;max-width:170px;margin-left:4px}
+
+/* v5.6: Rewind-to-start button, Fullscreen preview transport bar, and Render all clips */
+.ev-rew{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.ic-rew{display:block;flex:none}
+.ev-fsbar{display:none;position:absolute;left:16px;right:16px;bottom:14px;z-index:7;align-items:center;gap:8px;padding:7px 12px;border-radius:10px;background:#101018cc;backdrop-filter:blur(8px);border:1px solid #ffffff26;color:#fff;opacity:.88;transition:opacity .15s}
+.ev-fsbar:hover,.ev-fsbar:focus-within{opacity:1}
+.ev-fsbar button{padding:4px 10px;font-size:13px;background:#ffffff14;color:#fff;border:1px solid #ffffff2a;border-radius:6px;cursor:pointer}
+.ev-fsbar button:hover{background:#ffffff28}
+.ev-fsbar button.primary{background:var(--acc,#4dabf7);color:#0b1020;border-color:transparent;font-weight:600}
+.ev-fsbar .ev-time{font-variant-numeric:tabular-nums;font-size:13px;color:#e6e8f0}
+.ev-fsbar .spacer{flex:1}
+#evScreen:fullscreen .ev-fsbar,#evScreen:-webkit-full-screen .ev-fsbar,#evScreen.fs-active .ev-fsbar{display:flex}
+#evRenderAll{position:relative;overflow:hidden;border-color:#4dabf755}
+#evRenderAll.rendering{border-color:#4dabf7;color:#e7f5ff;background:linear-gradient(90deg,#4dabf744 var(--prog,0%),#ffffff0a var(--prog,0%))}
+#evRenderAll.ready{border-color:#51cf6688;background:#51cf661f;color:#b2f2bb}
