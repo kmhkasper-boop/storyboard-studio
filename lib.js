@@ -1583,6 +1583,42 @@
     blocks.splice(idx + 1, 0, right);
     return right.id;
   }
+  /** v5.7: duplicate edit block `eid` ON THE TIMELINE: a new clip right after it (same shot, take, trim, speed, layer; own id).
+   *  Board pages are never touched. In magnetic mode later clips in the lane are pushed right. Returns the new block id (or null). */
+  function duplicateEditBlock(doc, eid, opts) {
+    const blocks = materializeEdit(doc); const idx = blocks.findIndex(b => b.id === eid); if (idx < 0) return null;
+    const b = blocks[idx];
+    const have = new Set(blocks.map(x => x.id)); let n = blocks.length + 1; while (have.has('e_' + String(n).padStart(3, '0'))) n++;
+    const copy = Object.assign({}, b, { id: 'e_' + String(n).padStart(3, '0'), start: r3(b.start + b.duration), locked: false, anchor: '' });
+    blocks.splice(idx + 1, 0, copy);
+    if ((doc.edit.mode || 'magnetic') === 'magnetic') rippleLane(blocks, (opts && opts.laneOf) || ((x) => 'V' + (x.track || 1)), copy.id, {});
+    return copy.id;
+  }
+  const sameMediaRef = (a, b) => !!a && !!b && ((!!a.path && a.path === b.path) || (!!a.driveId && a.driveId === b.driveId) || (!!a.url && a.url === b.url));
+  const isVideoTake = (t) => !!t && (isVideoMedia(t) || /^data:video\//i.test(t.url || '') || (!!t.url && VIDEO_RE.test(String(t.url).split(/[?#]/)[0])));
+  /** v5.7: make take `i` the page's picked take AND the media the page actually plays: a video take becomes page.video; an image
+   *  take becomes page.image and drops a page.video that came from another take (else the old clip kept winning everywhere).
+   *  Returns { slot, videoKept } or null. */
+  function applyTakePick(p, i) {
+    if (!p || !Array.isArray(p.takes) || !p.takes[i]) return null;
+    const t = p.takes[i]; p.takes.forEach((x, k) => { x.pick = k === i; });
+    const m = {}; for (const k of ['driveId', 'path', 'url', 'name', 'in', 'out', 'md5', 'modifiedTime', 'version']) if (t[k] !== undefined && t[k] !== '' && t[k] !== null) m[k] = t[k];
+    const media = normMedia(m); if (!media) return null;
+    if (isVideoTake(t)) {
+      if (p.video && sameMediaRef(p.video, media)) for (const k of ['in', 'out']) if (media[k] === undefined && p.video[k] !== undefined) media[k] = p.video[k]; // re-picking the same clip keeps its in/out
+      p.video = media; return { slot: 'video', videoKept: false };
+    }
+    p.image = media;
+    const vt = p.video ? p.takes.find(tk => sameMediaRef(tk, p.video)) : null;
+    if (vt) { for (const k of ['in', 'out']) if (vt[k] === undefined && p.video[k] !== undefined) vt[k] = p.video[k]; p.video = null; } // the clip's in/out stays on its take, so picking it again restores the trim
+    return { slot: 'image', videoKept: !!p.video };
+  }
+  /** v5.7: timeline clips of page `pageId` that had a per-clip take override follow the page's picked take again. Returns how many changed. */
+  function followPickedTake(doc, pageId) {
+    if (!hasEditBlocks(doc)) return 0; let n = 0;
+    for (const b of doc.edit.blocks) if (b.pageId === pageId && b.takeId) { b.takeId = ''; n++; }
+    return n;
+  }
   /** Split caption cue `cid` at song time `t`, dividing words[] (or text) cleanly between both halves. Returns new right cue id or null. */
   function splitCaptionCue(captions, cid, t) {
     if (!captions || !Array.isArray(captions.cues)) return null;
@@ -2185,6 +2221,6 @@
     return out;
   }
 
-  const api = { normHex, normPalette, pacing, PREVIS_MOVES, PREVIS_TRANSITIONS, normPrevis, normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
+  const api = { duplicateEditBlock, applyTakePick, followPickedTake, normHex, normPalette, pacing, PREVIS_MOVES, PREVIS_TRANSITIONS, normPrevis, normEdit, normCaptions, normCaptionStyle, defaultCaptionStyle, CAPTION_ANIMS, CAPTION_FONTS, normBeats, deriveEditBlocks, hasEditBlocks, materializeEdit, editUsageByPage, cueWords, captionFrame, parseSRT, parseLRC, parseCaptionJSON, wordsToCues, exportSRT, srtTime, snapTime, rippleLane, editTrackCount, splitEditBlock, splitCaptionCue, mergeCaptionCue, cutPoints, exportASS, assTime, assColor, takeKey, blockTake, resolveBlockPage, applyEditTimingToPage, applyAllEditTimingsToPages, captionFrameKey, editProgram, programAt, cutAt, clipTime, defaultMix, normMix, clipAudible, audioPeaks, versionNewer, fpsInfo, mediaFileUrl, pageVideoSegs, resolveTimelines, toOTIO, toFCPXML, resolvePackage, zipStore, crc32, nearestColor, MARKER_COLORS, CLIP_COLORS, isVideoMedia, STORY_COLORS, normStoryline, storylineList, storylineOf, storylineById, storyPages, setStoryOrder, setPageStoryline, addStoryline, removeStoryline, usageOf, unusedPages, editTimeline, walkDir, folderMediaIndex, MEDIA_RE, resolveSpeed, cutsOverrun, trimCutsToFit, stretchPageToCuts, clipGenSeconds, cutWarnings, boardMedia, matchBoard, regroup, activeDoc, activePages, pageLabels, sceneItems, pageItems, setActiveScene, setActivePage, addSceneAlternative, addPageAlternative, removePage, removeScene, moveSceneItem, currentChoices, applyVariant, withVariant, variantMatches, toCSVAllVariants, parseTimeAny, parseCMX3600, parseEditCSV, parseEditList, matchClip, planEditImport, applyEditPlan, lyricsFor, effectiveLook, canonFacts, canonConflicts, promptBlock, usedIn, editRows, toCSV, toEDLText, toCMX3600, tc, TOOLS, toolLabel, toolId, LOOK_FIELDS, normStatus, normCastRefs, castRefOut, normTake, normGen, normCharacter, parseCastList, commentThreads, fmtStamp, ROLES, ROLE_IDS, RETIMES, RETIME_IDS, speedOf, rangeLen, promptSeconds, durationWarning, timeline, parseUpdated, isoLocal, versionLabel, normCut, mediaLine, parseMediaLine, parseRole, parseRetime, FORMAT, VERSION, STATUSES, STATUS_IDS, PAGE_FIELDS, SCENE_COLORS, uid, parseTime, fmtTime, pageDuration, normMedia, normPage, normScene, normalizeDoc, serialize, parseDriveId, slug, matchNumber, parseMirrageText, toMarkdown, allPages, pad2 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SB = api;
 })(typeof self !== 'undefined' ? self : this);

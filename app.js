@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.6';
+  const APP_VERSION = 'v5.7';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -193,7 +193,7 @@
   const driveLh3 = (id, w = 1600) => 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(id) + '=w' + w;
   const isVidMedia = (m) => !!m && (VID_EXT.test(m.path || m.name || '') || /^data:video\//i.test(m.url || '') || (!!m.url && VID_EXT.test(m.url.split(/[?#]/)[0])));
   /** The clip a page plays: its video, else the picked take. */
-  const pageClip = (p) => p.video || (p.takes || []).find(t => t.pick) || null;
+  const pageClip = (p) => p.video || (p.takes || []).find(t => t.pick && isVidMedia(t)) || null; // v5.7: a picked STILL take is not a clip (it was played as a broken video)
   /** Ordered still-image URLs for one media item: the file itself (local / embedded / URL / relative), then Drive thumbnails in two URL forms. */
   async function mediaStills(m, w, out = []) {
     const add = (u) => { if (u && !out.includes(u)) out.push(u); };
@@ -630,7 +630,13 @@
   }
   /** Edit view: multi-layer video tracks (V3, V2, V1) by default, or Storylines view; Captions on top, Song below, optional Shot Bin. */
   function renderEdit() {
-    const box = $('#editView'); box.innerHTML = '';
+    const box = $('#editView');
+    // v5.7: an edit (trim, take, speed, duplicate, undo…) re-renders the Edit tab; keep the view on the same song time and the page scroll
+    // where they were (the rebuilt timeline used to come back scrolled to 0:00, so the playhead seemed to jump to the start)
+    const oldSc = box.querySelector('.ev-scroll'); const mainEl = $('#main');
+    if (oldSc && oldSc.isConnected && ep.geo) ep.viewT = ep.geo.t0 + oldSc.scrollLeft / ep.geo.pps;
+    const keepMainTop = mainEl ? mainEl.scrollTop : 0, keepBoxTop = box.scrollTop, keepDocTop = document.scrollingElement ? document.scrollingElement.scrollTop : 0;
+    box.innerHTML = '';
     const tl = S.editTimeline(doc); const hidden = new Set(prefs.hiddenLanes || []); const hiddenTr = evHiddenTracks(); const labels = S.pageLabels(doc);
     const group = evGroup(); const trackCount = S.editTrackCount(doc);
     const avail = Math.max(300, (box.clientWidth || $('#main').clientWidth || 900) - (prefs.evBin ? 410 : 160));
@@ -766,13 +772,21 @@
     const bodyWrap = el('div', { class: 'ev-main' }, prefs.evBin ? evBinPanel(tl) : null, el('div', { class: 'ev-body' }, names, scroll));
     box.append(...[head, el('div', { class: 'ev-top' }, ep.mon, E.transport), tools, el('div', { id: 'evInsp', class: 'ev-bar ev-insp' }), el('div', { id: 'evCueBar', class: 'ev-bar ev-cuebar' }), bodyWrap,
       el('p', { class: 'muted ev-hint' }, 'Layers: higher V tracks win on screen. Drag clips across layers or horizontally · Alt+drag body = slip · B = split · J/K/L = shuttle · I/O = mark range · ↑/↓ = cuts · Shift+Z = fit · F = fullscreen.')].filter(Boolean));
-    epPlayhead(); epTransportState(); evInspector(); evCueBar(); epFrame(true);
+    // v5.7: the playhead keeps its time across edits; only clamp it when the edit really got shorter than it
+    if (!ep.playing) { const songKnown = !ep.song.src || ep.song.seconds > 0 || (ep.audio.duration && isFinite(ep.audio.duration)); const end = epEnd(); if (songKnown && ep.t > end) ep.t = Math.max(0, end); if (ep.t < 0) ep.t = 0; ep.clockT = ep.t; }
+    scroll.addEventListener('scroll', () => { if (ep.geo && scroll.isConnected) ep.viewT = ep.geo.t0 + scroll.scrollLeft / ep.geo.pps; }, { passive: true });
+    const firstView = ep.viewT === undefined || ep.viewT === null;
+    if (!firstView) scroll.scrollLeft = Math.max(0, (ep.viewT - t0) * pps);
+    if (mainEl && mainEl.scrollTop !== keepMainTop) mainEl.scrollTop = keepMainTop;
+    if (box.scrollTop !== keepBoxTop) box.scrollTop = keepBoxTop;
+    if (document.scrollingElement && document.scrollingElement.scrollTop !== keepDocTop) document.scrollingElement.scrollTop = keepDocTop;
+    epPlayhead(firstView); epTransportState(); evInspector(); evCueBar(); epFrame(true);
   }
 
   // ---------- v4.3: Edit-tab playback with the song as master clock, waveform, clip-sound mixer ----------
   const REW_SVG = '<svg class="ic-rew" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="2.5" width="2.2" height="11" rx="0.6" fill="currentColor"/><path d="M13.5 3.1a.6.6 0 0 0-.93-.5L5.2 7.5a.6.6 0 0 0 0 1l7.37 4.9a.6.6 0 0 0 .93-.5V3.1Z" fill="currentColor"/></svg>';
   const EP_POOL_MAX = 24;
-  const ep = { playing: false, t: 0, prog: null, segs: new Map(), vidPool: new Map(), imgCache: new Map(),
+  const ep = { playing: false, t: 0, prog: null, segs: new Map(), vidPool: new Map(), imgCache: new Map(), imgOwner: new Map(), viewT: null,
     pre: { running: false, cancel: false, done: 0, total: 0, ok: 0, failed: 0, readyKey: '', tok: 0 },
     audio: new Audio(), song: { src: '', name: '', kind: '', note: '', key: '', peaks: null, seconds: 0 }, mix: S.defaultMix(), mixKey: '',
     mon: null, vids: [], act: 0, img: null, cur: '', raf: 0, clock: 0, clockT: 0, geo: null, ph: null, lastSeek: 0, codec: new Map(), loadTok: 0, shuttle: 0, inT: null, outT: null, loop: false };
@@ -784,7 +798,7 @@
   function epClearPool() {
     ep.pre.cancel = true; ep.pre.running = false; ep.pre.tok++; ep.pre.readyKey = ''; ep.pre.done = 0; ep.pre.total = 0; ep.pre.ok = 0; ep.pre.failed = 0;
     for (const v of ep.vidPool.values()) { try { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); } catch { } }
-    ep.vidPool.clear(); ep.imgCache.clear();
+    ep.vidPool.clear(); ep.imgCache.clear(); ep.imgOwner.clear();
     evSyncRenderBtn();
   }
   ep.audio.preload = 'auto';
@@ -962,10 +976,13 @@
     const sg = b.speed !== null && b.speed !== undefined ? Object.assign({}, sg0, { speed: b.speed }) : sg0; // v4.5: a block's speed override
     const srcs = sg.kind === 'video' ? usable(sg.srcs || []) : [];
     if (srcs.length) {
-      const src = srcs[0]; let v = ep.vidPool.get(src) || ep.vids.find(z => z._src === src) || ep.vids[(ep.act + 1) % 2];
+      // v5.7: the same shot can be on the timeline more than once (duplicated clips): prefer the element already serving THIS clip, then one
+      // primed for it, then the pooled / any element holding the src (one element is reused clip after clip, re-seeked at each cut)
+      const src = srcs[0]; const ceid = b.eid || p.id; const owned = epAllVids().filter(z => z._src === src);
+      let v = owned.find(z => z._eid === ceid) || owned.find(z => z._preEid === ceid && z.hidden) || ep.vidPool.get(src) || owned[0] || ep.vids[(ep.act + 1) % 2];
       if (v && !v.isConnected && ep.capCv && ep.capCv.parentNode) ep.capCv.parentNode.insertBefore(v, ep.capCv);
-      if (v._src !== src) { v._src = src; v._fresh = true; v.src = src; v._name = (sg.media && (sg.media.name || (sg.media.path || '').split('/').pop())) || 'clip'; }
-      v._page = p.id; v._lane = b.storyline; v._track = b.track || 1; v._speed = sg.speed;
+      if (v._src !== src) { v._src = src; v._fresh = true; v._preEid = ''; v.src = src; v._name = (sg.media && (sg.media.name || (sg.media.path || '').split('/').pop())) || 'clip'; }
+      v._eid = ceid; v._page = p.id; v._lane = b.storyline; v._track = b.track || 1; v._speed = sg.speed;
       const rate = Math.min(16, Math.max(0.0625, Math.abs(sg.speed || 1))); if (v.playbackRate !== rate) { v.playbackRate = rate; v.defaultPlaybackRate = rate; }
       if (v.readyState >= 1) {
         const want = S.clipTime(sg.media, sg.speed || 1, c.x, durs[c.k], v.duration); if (v._fresh || v._key !== key) { v._fresh = false; v._key = key; force = true; }
@@ -995,13 +1012,31 @@
   async function epPreload(it) {
     const items = ep.prog.items; const i = items.indexOf(it); const nx = items.slice(i + 1).find(x => x.block); if (!nx) return;
     const segs = await epSegsFor(nx.block.page, nx.block.takeId); const sg = segs && segs[0]; const src = sg && sg.kind === 'video' ? usable(sg.srcs || [])[0] : null; if (!src) return;
-    const spare = ep.vids[(ep.act + 1) % 2]; if (ep.vids.some(v => v._src === src)) return;
-    if (!spare.hidden) return; spare._src = src; spare._fresh = true; spare.src = src; spare._name = sg.media && (sg.media.name || (sg.media.path || '').split('/').pop());
+    const spare = ep.vids[(ep.act + 1) % 2]; const nxEid = nx.block.eid || nx.block.page.id;
+    const holders = epAllVids().filter(v => v._src === src);
+    // v5.7: if the only element holding this src is the one on screen (the next clip is the same shot again, e.g. a duplicated clip),
+    // prime the spare element at the next clip's in-point instead of making the visible one jump at the cut
+    if (holders.some(v => v.hidden)) return;
+    if (!spare.hidden || holders.includes(spare)) return;
+    spare._src = src; spare._fresh = true; spare._preEid = nxEid; spare.src = src; spare._name = sg.media && (sg.media.name || (sg.media.path || '').split('/').pop());
+    if (holders.length) { const nb = nx.block, d0 = Math.max(0.1, nb.end - nb.start + (nb.sourceIn || 0)), sp = nb.speed !== null && nb.speed !== undefined ? nb.speed : (sg.speed || 1);
+      spare.addEventListener('loadedmetadata', () => { if (spare._preEid === nxEid && spare._src === src) { try { spare.currentTime = S.clipTime(sg.media, sp, nb.sourceIn || 0, d0, spare.duration); } catch { } } }, { once: true }); }
   }
   /** v5.6: Render all clips — sequentially / in small bounded batches preload, decode, and seek-prime every timeline clip. */
   function epProgCacheKey() {
     if (!ep.prog || !ep.prog.items) return '';
-    return ep.prog.items.filter(it => it.block).map(it => (it.block.eid || it.block.id) + ':' + (it.block.takeId || '') + ':' + (it.block.sourceIn || 0)).join('|');
+    return ep.prog.items.filter(it => it.block).map(it => (it.block.eid || it.block.id) + ':' + (it.block.takeId || '') + ':' + (it.block.sourceIn || 0) + ':' + epMediaKey(it.block)).join('|');
+  }
+  /** v5.7: what a timeline clip actually shows (its page / per-clip take media), so a new take pick invalidates "clips ready". */
+  function epMediaKey(b) { const pg = b.takeId ? S.resolveBlockPage(b.page, { takeId: b.takeId }) : b.page; return pg ? mkey(pageClip(pg)) + '#' + mkey(pg.image) + '#' + ((pg.cuts && pg.cuts.length) || 0) : ''; }
+  /** v5.7: forget every cached segment / pooled <video> / decoded still that belongs to page `pageId` (after its picked take changed). */
+  function epEvictPage(pageId) {
+    if (!pageId) return;
+    for (const k of [...ep.segs.keys()]) if (k === pageId || String(k).startsWith(pageId + '::')) ep.segs.delete(k);
+    for (const [src, v] of [...ep.vidPool]) if (v._pids && v._pids.has(pageId)) { ep.vidPool.delete(src); try { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); } catch { } }
+    for (const [u, owners] of [...ep.imgOwner]) if (owners.has(pageId)) { ep.imgOwner.delete(u); ep.imgCache.delete(u); }
+    ep.vids.forEach(v => { if (v._page === pageId) v._key = ''; });
+    thumbCache.delete(pageId); ep.cur = ''; ep.pre.readyKey = ''; evSyncRenderBtn();
   }
   function evSyncRenderBtn() {
     const btn = document.getElementById('evRenderAll'); if (!btn) return;
@@ -1064,6 +1099,7 @@
       try { v.load(); } catch { }
     });
   }
+  function epOwnImg(u, pid) { (ep.imgOwner.get(u) || (ep.imgOwner.set(u, new Set()), ep.imgOwner.get(u))).add(pid); }
   async function epRenderAllClips() {
     if (!doc) return;
     if (ep.pre.running) { ep.pre.cancel = true; evSyncRenderBtn(); return; }
@@ -1118,6 +1154,7 @@
                   return;
                 }
                 if (r.ok && r.video) {
+                  (r.video._pids || (r.video._pids = new Set())).add(p.id);
                   if (!r.pooled) {
                     if (ep.vidPool.size < EP_POOL_MAX) {
                       r.video.addEventListener('error', () => epClipFailed(r.video, r.video.error && r.video.error.code));
@@ -1133,14 +1170,14 @@
               }
               if (!loaded && sg.stills && sg.stills.length) {
                 const u = usable(sg.stills)[0];
-                if (u) { const im = await probeImg(u); if (im) { await im.decode().catch(() => {}); ep.imgCache.set(u, im); anyOk = true; } }
+                if (u) { const im = await probeImg(u); if (im) { await im.decode().catch(() => {}); ep.imgCache.set(u, im); epOwnImg(u, p.id); anyOk = true; } }
               }
             } else if (sg.stills && sg.stills.length) {
               for (const u of usable(sg.stills)) {
                 if (ep.pre.cancel || ep.pre.tok !== tok) return;
-                if (ep.imgCache.has(u)) { anyOk = true; break; }
+                if (ep.imgCache.has(u)) { epOwnImg(u, p.id); anyOk = true; break; }
                 const im = await probeImg(u);
-                if (im) { await im.decode().catch(() => {}); ep.imgCache.set(u, im); anyOk = true; break; }
+                if (im) { await im.decode().catch(() => {}); ep.imgCache.set(u, im); epOwnImg(u, p.id); anyOk = true; break; }
               }
             } else {
               anyOk = true;
@@ -1280,6 +1317,20 @@
     });
     if (addedId) { selEid = addedId; selEids = new Set([addedId]); select(pageId, addedId); toast((unpooled ? 'Unpooled and added' : 'Added') + ' to V' + Math.max(1, Math.round(track || 1))); }
     return addedId;
+  }
+  /** v5.7: Duplicate (⌘/Ctrl+D, inspector, drawer in Edit): copies the selected clip(s) ON THE TIMELINE right after themselves, with their
+   *  own id / trim / take / speed / layer. The board gets no new card: both clips point at the same page. */
+  function evDuplicateSelectedBlocks() {
+    const ids = selEids.size > 1 ? [...selEids] : (selEid ? [selEid] : []);
+    if (!ids.length) { toast('Select a clip on the timeline first'); return null; }
+    const made = [];
+    mutate(d => { const lo = evLaneOf(d); for (const id of ids) { const nid = S.duplicateEditBlock(d, id, { laneOf: lo }); if (nid) made.push(nid); } });
+    if (!made.length) { toast('Nothing to duplicate'); return null; }
+    selEids = new Set(made); selEid = made[made.length - 1];
+    const nb = doc.edit.blocks.find(x => x.id === selEid);
+    if (made.length > 1) { selected = nb ? nb.pageId : selected; renderEdit(); renderEditor(); } else if (nb) select(nb.pageId, selEid);
+    toast('⧉ Duplicated ' + (made.length > 1 ? made.length + ' clips' : 'the clip') + ' on the timeline (board unchanged)');
+    return made.length === 1 ? made[0] : made;
   }
   function evDeleteSelectedBlocks() {
     const ids = selEids.size ? [...selEids] : (selEid ? [selEid] : []);
@@ -1584,6 +1635,7 @@
         el('button', { class: 'ev-mnudge-l', onclick: () => nudge(-1) }, '← 1f'),
         el('button', { class: 'ev-mnudge-r', onclick: () => nudge(1) }, '1f →'),
         el('button', { class: 'ev-mlock', onclick: () => mutate(d => { const bl = S.materializeEdit(d); for (const eb of bl) if (selEids.has(eb.id)) eb.locked = !allLocked; }) }, allLocked ? '🔓 Unlock all' : '🔒 Lock all'),
+        el('button', { class: 'ev-mdup', title: 'Duplicate the selected clips on the timeline (⌘/Ctrl+D) — the board stays unchanged', onclick: evDuplicateSelectedBlocks }, '⧉ Duplicate'),
         el('button', { class: 'ev-mdel danger', onclick: evDeleteSelectedBlocks }, '🗑 Remove from edit'),
         el('button', { onclick: () => { selEids.clear(); renderEdit(); } }, 'Clear selection'));
       return;
@@ -1634,6 +1686,7 @@
       el('button', { class: 'ev-ireset', title: 'Back to the board length, from the page\u2019s first frame', disabled: b.locked ? true : null, onclick: () => evEditBlock(b.eid, (eb) => { if (eb.locked) return false; eb.sourceIn = 0; eb.speed = null; if (der) eb.duration = der.duration; }) }, '↺ Reset trim'),
       el('button', { class: 'ev-iapply', title: 'Copy this clip\u2019s trimmed timing back to the board page (only timing fields; lyrics, prompts & notes stay untouched)' + (uses > 1 ? ' — applies this selected clip (' + S.fmtTime(b.start, true) + ')' : ''), onclick: () => evApplyTimingToPage(b.eid) }, '⏱ Apply to page'),
       el('span', { class: 'muted' }, 'V' + (b.track || 1)),
+      el('button', { class: 'ev-idup', title: 'Duplicate this clip on the timeline, right after it (⌘/Ctrl+D). The board gets no new card.', onclick: () => { selEid = b.eid; selEids = new Set([b.eid]); evDuplicateSelectedBlocks(); } }, '⧉ Duplicate'),
       el('button', { class: 'ev-idetails', onclick: () => { drawer = true; select(p.id, b.eid); renderEditor(); } }, 'Open details'),
       el('button', { class: 'ev-idel danger', title: 'Remove this clip from the edit (board page stays untouched)', disabled: b.locked ? true : null, onclick: () => { selEids = new Set([b.eid]); evDeleteSelectedBlocks(); } }, '🗑'));
   }
@@ -2494,10 +2547,12 @@
         el('button', { class: 'ed-up', onclick: () => movePage(p.id, -1), title: 'Move earlier' }, '↑ Earlier'),
         el('button', { class: 'ed-down', onclick: () => movePage(p.id, 1), title: 'Move later' }, '↓ Later'),
         el('button', { onclick: () => addPage(scene.id, p.id), title: 'Insert a new page after this one' }, '+ After'),
-        el('button', { class: 'ed-dup', onclick: () => duplicatePage(p.id) }, '⧉ Duplicate'),
+        view === 'edit' && selEid ? el('button', { class: 'ed-dup ed-dup-clip', title: 'Duplicate this clip on the Edit timeline, right after it (⌘/Ctrl+D). The board gets no new card.', onclick: () => { selEids = new Set([selEid]); evDuplicateSelectedBlocks(); } }, '⧉ Duplicate clip')
+          : el('button', { class: 'ed-dup', onclick: () => duplicatePage(p.id) }, '⧉ Duplicate'),
         el('button', { class: 'ed-alt', title: 'Add an alternative shot of this page (inactive until you pick it)', onclick: () => addPageAltUI(p.id) }, '⇄ Alternative'),
         el('button', { onclick: () => play(p.id) }, '▶ From here'),
-        el('button', { class: 'danger ed-del', onclick: () => deletePage(p.id) }, '🗑 Delete')),
+        view === 'edit' && selEid ? el('button', { class: 'ed-rmclip', title: 'Remove only this clip from the timeline (the board page and other clips stay)', onclick: () => { selEids = new Set([selEid]); evDeleteSelectedBlocks(); } }, '✂ Remove clip') : null,
+        el('button', { class: 'danger ed-del', title: view === 'edit' ? 'Delete the whole page from the board (and all its clips)' : '', onclick: () => deletePage(p.id) }, view === 'edit' ? '🗑 Delete page' : '🗑 Delete')),
       el('div', { class: 'ed-tabs', role: 'tablist' }, tabs.map(([id, label]) => el('button', { class: 'tab-' + id + (edTab === id ? ' on' : ''), onclick: () => { edTab = id; renderEditor(); } }, label))),
       el('div', { class: 'ed-body ed-' + edTab }, body[edTab]()),
       el('div', { class: 'muted', style: { fontSize: '11px', marginTop: '10px' } }, 'id: ' + p.id)
@@ -2773,13 +2828,20 @@
     if (!p.takes.length) box.prepend(el('p', { class: 'muted' }, 'Keep every render here (v1, v2, other tools). The picked take becomes the page image or video.'));
     return box;
   }
+  /** v5.7: picking a take updates the media the page really plays (board card, Edit monitor + timeline clips, exports), lets the page's
+   *  timeline clips follow the new pick, and evicts the page's cached segments / pooled video / decoded stills so nothing stale shows. */
   function pickTake(pageId, i) {
-    mutate(() => {
-      const pg = findPage(pageId).page; pg.takes.forEach((t, k) => { t.pick = k === i; });
-      const t = pg.takes[i]; const m = takeMedia(t); const slot = VID_EXT.test(t.path || t.name || t.url || '') ? 'video' : 'image';
-      pg[slot] = m; const rank = (x) => S.STATUS_IDS.indexOf(x); if (pg.status !== 'cut' && rank(pg.status) < rank('picked')) pg.status = 'picked';
+    let res = null, followed = 0;
+    mutate((d) => {
+      const f = findPage(pageId); if (!f) return; const pg = f.page;
+      res = S.applyTakePick(pg, i); if (!res) return;
+      followed = S.followPickedTake(d, pageId);
+      const rank = (x) => S.STATUS_IDS.indexOf(x); if (pg.status !== 'cut' && rank(pg.status) < rank('picked')) pg.status = 'picked';
+      epEvictPage(pageId); // before the re-render below rebuilds the Edit monitor
     });
-    toast('Take ' + (i + 1) + ' is now the page media');
+    if (!res) return;
+    if (view === 'edit' && ep.mon) epFrame(true);
+    toast('Take ' + (i + 1) + ' is now the page media' + (followed ? ' · ' + followed + ' timeline clip' + (followed > 1 ? 's' : '') + ' now follow' + (followed > 1 ? '' : 's') + ' the pick' : '') + (res.videoKept ? ' (the page still has its own video, which plays in the edit; clear it on the Page tab to show this still)' : ''), res.videoKept ? 5000 : 2200);
   }
   function logTab(p) {
     const box = el('div', { class: 'genlog' });
@@ -3297,7 +3359,7 @@
   const hasFolder = () => local.kind === 'fsa' || local.kind === 'files';
   function setDoc(d, { keepUndo } = {}) {
     doc = S.normalizeDoc(d);
-    if (!keepUndo) { undoStack = []; redoStack = []; epClearPool(); }
+    if (!keepUndo) { undoStack = []; redoStack = []; epClearPool(); ep.viewT = null; }
     selected = null; dirty = false; lastKey = null;
     render(); updateSaveState();
   }
@@ -4341,6 +4403,7 @@
     if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
     if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); return redo(); }
     if (mod && e.key.toLowerCase() === 'b' && !typing && view === 'edit' && doc && $('#modal').hidden) { e.preventDefault(); evSplitAtPlayhead(); return; }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd' && !typing && view === 'edit' && doc && $('#modal').hidden && (selEids.size || selEid)) { e.preventDefault(); evDuplicateSelectedBlocks(); return; }
     if (e.altKey && !mod && !typing && view === 'edit' && doc && $('#modal').hidden && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && selCue) { e.preventDefault(); capNudge(e.key === 'ArrowRight' ? 1 : -1); return; }
     if (typing || mod || e.altKey || !doc || !$('#modal').hidden) return;
     if (view === 'edit') { // v4.5 / v5.0: Edit-tab NLE transport & editing keys
@@ -4438,7 +4501,7 @@
   }
   if (location.protocol === 'https:' || location.protocol === 'file:') { setTimeout(checkForUpdate, 4000); setInterval(checkForUpdate, 30 * 60 * 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); }); }
   // test/automation hook
-  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, makeZipStored, helperHealth };
+  window.__sb = { render: () => render(), APP_VERSION, thumbCache, badUrls, qlToggleEmbed, qlOpen, qlClose, importTextDialog, renderEdit: () => renderEdit(), get ql() { return ql; }, get selScene() { return selScene; }, importEditDialog, variantManager, applyVariantUI, setActiveSceneUI, setActivePageUI, get doc() { return doc; }, get local() { return local; }, get dirty() { return dirty; }, get selected() { return selected; }, get undoDepth() { return undoStack.length; }, setDoc, select, save, undo, redo, play, attachFiles, loadFolderHandle, movePage, addPage, checkExternal, onDirInput, get lastCopied() { return lastCopied; }, get pl() { return pl; }, castManager, pickTake, exportEdit, exportResolveDialog, resolveDurations, lastResolve: null, ep, epFrame, epPlay, epPause, epSeek, epSaveSong, epSetMix, evEditBlock, evInspector, capAdd, capDelete, capEdit, capImportText, capStylePanel, epDrawCaptions, plDrawCaptions, qlDrawCaptions, evToggleFullscreen, evExportMp4, evExportMp4Dialog, evExportCaptionsAlpha, evExportCaptionsAlphaDialog, evApplyTimingToPage, evApplyAllTimingsDialog, mp4Dimensions, evAddLayer, evToggleTrackHide, evToggleMode, evAddShotAt, evSplitAtPlayhead, evDeleteSelectedBlocks, evDuplicateSelectedBlocks, epEvictPage, epProgCacheKey, evJumpCut, evZoomFit, epShuttle, epSetIn, epSetOut, epClearIO, epToggleLoop, capTapToggle, capTapStamp, capTapFinish, capNudge, capExportASS, evExportMenuDialog, get selEids() { return [...selEids]; }, get tapState() { return tapState; }, editUsage, get selEid() { return selEid; }, get selCue() { return selCue; }, set selCue(v) { selCue = v; }, checkForUpdate, openFolderOfFile, fileOnlyNotice, get drawer() { return drawer; }, makePreviewsDialog, refreshAfterPreviews, terminalCommand, makeZipStored, helperHealth };
   Object.defineProperty(window.__sb, 'wipe', { get: () => ({ on: wp.on, pos: wp.pos, a: wp.a, b: wp.b, pageId: wp.pageId }) }); window.__sb.wipeEnter = wipeEnter; window.__sb.wipeExit = wipeExit; window.__sb.epRenderAllClips = epRenderAllClips; window.__sb.plRewind = plRewind; window.__sb.pacing = () => S.pacing(doc, { songEnd: (ep.song && ep.song.seconds) || 0 });
   init();
 })();
