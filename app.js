@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.7';
+  const APP_VERSION = 'v5.7.1';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -2260,10 +2260,15 @@
 
     if (format === 'prores') {
       // v5.5: ProRes 4444 Alpha (.mov) via the Mac Local Helper (deduplicated PNG frames → POST /api/captions-prores4444)
+      // v5.7.1: frames stay binary Blobs. They go to the helper as multipart/form-data (binary, streamed to disk) when it supports it
+      // (Mac Helper v4.4.0+), otherwise as JSON built from Blob pieces — never one giant base64 string / JSON.stringify
+      // (4K frames made that throw "RangeError: Invalid string length").
       const token = (opts.token || '').trim() || (() => { try { return localStorage.getItem(HELPER_TOKEN_KEY) || ''; } catch { return ''; } })();
       if (!token) throw new Error('Paste the Mac Helper token first (copy-token.command).');
-      const keyIds = new Map(); const uniqueFrames = {}; const frameOrder = [];
-      const toB64 = () => new Promise((res, rej) => cv.toBlob(b => b ? b.arrayBuffer().then(ab => res(bytesToB64(new Uint8Array(ab))), rej) : rej(new Error('PNG encode failed')), 'image/png'));
+      const health = await helperHealth().catch(() => null);
+      const binaryOk = !!(health && health.capabilities && health.capabilities.captions_prores4444_binary);
+      const keyIds = new Map(); const uniqueFrames = new Map(); const frameOrder = [];
+      const toPngBlob = () => new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('PNG encode failed')), 'image/png'));
       for (let f = 0; f < totalFrames; f++) {
         if (signal.cancelled) return null;
         const t = startT + f / fps;
@@ -2274,7 +2279,7 @@
           g.clearRect(0, 0, W, H);
           if (fr) drawCaptionOnCtx(g, W, H, caps, t);
           id = 'k' + keyIds.size; keyIds.set(key, id);
-          uniqueFrames[id] = await toB64();
+          uniqueFrames.set(id, await toPngBlob());
         }
         frameOrder.push(id);
         if (f % 6 === 0 || f === totalFrames - 1) {
@@ -2282,12 +2287,36 @@
           await new Promise(r => setTimeout(r, 0));
         }
       }
-      onProgress(0.42, 'Sending ' + keyIds.size + ' unique frames to the Mac Helper…');
-      const hdr = { 'Content-Type': 'application/json', 'X-Helper-Token': token };
-      const r = await fetch(helperBase() + '/api/captions-prores4444', { method: 'POST', headers: hdr, body: JSON.stringify({ title: doc.title || 'Storyboard', fps, outputDir: (opts.outputDir || '').trim(), uniqueFrames, frameOrder }) });
+      let rawBytes = 0; for (const b of uniqueFrames.values()) rawBytes += b.size;
+      const jsonBytes = Math.ceil(rawBytes / 3) * 4 + frameOrder.length * 8 + 200;
+      let body, ctype;
+      if (binaryOk) {
+        const fd = new FormData();
+        fd.append('meta', JSON.stringify({ title: doc.title || 'Storyboard', fps, outputDir: (opts.outputDir || '').trim(), frameOrder }));
+        for (const [id, b] of uniqueFrames) fd.append(id, b, id + '.png');
+        body = fd; ctype = null; // browser sets multipart boundary
+        onProgress(0.42, 'Sending ' + keyIds.size + ' unique frames to the Mac Helper (' + (rawBytes / 1048576).toFixed(0) + ' MB)…');
+      } else {
+        if (jsonBytes > HELPER_CAPTION_JSON_LIMIT - 1048576) {
+          const e = new Error('These ' + W + '×' + H + ' caption frames are ' + (jsonBytes / 1048576).toFixed(0) + ' MB, too much for Mac Helper v' + ((health && health.version) || '?') + ' (limit 128 MB as JSON). Update the Mac Helper to v4.4.0 or newer for large / 4K ProRes exports — or export the PNG Sequence (.zip) and run the ffmpeg command shown below.');
+          e.code = 'helper-too-old-for-large-captions'; throw e;
+        }
+        const parts = ['{' + JSON.stringify('title') + ':' + JSON.stringify(doc.title || 'Storyboard') + ',' + JSON.stringify('fps') + ':' + JSON.stringify(fps) + ',' + JSON.stringify('outputDir') + ':' + JSON.stringify((opts.outputDir || '').trim()) + ',"uniqueFrames":{'];
+        let first = true;
+        for (const [id, b] of uniqueFrames) {
+          parts.push((first ? '' : ',') + JSON.stringify(id) + ':' + JSON.stringify(bytesToB64(new Uint8Array(await b.arrayBuffer())))); first = false;
+        }
+        parts.push('},"frameOrder":' + JSON.stringify(frameOrder) + '}');
+        body = new Blob(parts, { type: 'application/json' }); ctype = 'application/json';
+        onProgress(0.42, 'Sending ' + keyIds.size + ' unique frames to the Mac Helper…');
+      }
+      uniqueFrames.clear();
+      const hdr = { 'X-Helper-Token': token }; if (ctype) hdr['Content-Type'] = ctype;
+      const r = await fetch(helperBase() + '/api/captions-prores4444', { method: 'POST', headers: hdr, body });
       const j = await r.json().catch(() => ({}));
       if (r.status === 401) throw new Error('The helper token is missing or wrong (401). Copy it again with copy-token.command.');
       if (r.status === 404) throw new Error('This Mac Helper is too old — install Mac Helper v4.2.0.');
+      if (r.status === 413) throw new Error('The caption frames are too large for this Mac Helper (128 MB limit). Update the Mac Helper to v4.4.0 or newer for large / 4K ProRes exports, or export the PNG Sequence (.zip) and run the ffmpeg command.');
       if (!r.ok) throw new Error(j.error || ('Helper error ' + r.status));
       let st = null;
       for (;;) {
@@ -2345,13 +2374,14 @@
     ].join('\n') + '\n' });
     onProgress(0.96, 'Packaging ZIP (' + totalFrames + ' PNGs)…');
     await new Promise(r => setTimeout(r, 0));
-    const zipBytes = S.zipStore(files);
-    const blob = new Blob([zipBytes], { type: 'application/zip' });
+    // v5.7.1: zip as Blob parts (no single multi-GB ArrayBuffer → "Failed to construct 'Blob'" on long 4K sequences)
+    const blob = new Blob(S.zipStoreParts(files), { type: 'application/zip' });
     const filename = safeTitle + ' - Captions Alpha (' + fps + 'fps).zip';
     if (!opts.noDownload) { const a = el('a', { href: URL.createObjectURL(blob), download: filename }); document.body.append(a); a.click(); a.remove(); }
     onProgress(1, 'Done! Downloaded ' + filename + ' (' + totalFrames + ' frames, ' + uniqueCount + ' unique)');
     return { blob, filename, format: 'png-zip', frames: totalFrames, uniqueFrames: uniqueCount, width: W, height: H, fps };
   }
+  const HELPER_CAPTION_JSON_LIMIT = 128 * 1024 * 1024; // Mac Helper ≤ v4.3.5: CAPTION_BODY_LIMIT for the JSON upload
   function bytesToB64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
   /** v5.5: one-line ffmpeg command converting an unzipped PNG caption folder into ProRes 4444 alpha. */
   function proresCommand(fps, title) {
