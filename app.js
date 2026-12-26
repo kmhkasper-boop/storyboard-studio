@@ -34,7 +34,7 @@
   let view = 'board';
   let undoStack = [], redoStack = [], lastKey = null, lastKeyTime = 0;
   let dirty = false;
-  const APP_VERSION = 'v5.7.1';
+  const APP_VERSION = 'v5.7.2';
   let prefs = Object.assign({ name: 'Lucas', autosave: true, zoom: 240, showText: true, cardClips: 'hover', driveEmbed: false }, safeJson(localStorage.getItem(LS_PREFS)) || {});
   const local = { kind: null, root: null, name: '', files: new Map(), lower: new Map(), base: '', jsonPath: '', jsonHandle: null, jsonMtime: 0, jsonRev: undefined, jsonText: undefined, jsonName: '', single: false };
   let remoteBase = null; // URL the doc was fetched from (media paths resolve relative to it)
@@ -153,10 +153,29 @@
     if (!local.base) return full;
     return full.startsWith(local.base + '/') ? full.slice(local.base.length + 1) : '../'.repeat(local.base.split('/').length) + full;
   }
+  /** v5.7.2: a board can name a folder that was later renamed or moved on disk.
+   *  When the exact path is missing, use the file with the same name if exactly one such file exists in the project folder.
+   *  Ambiguous names (the same file name in two folders) are left unresolved, as before. Nothing in the board file is changed. */
+  let nameIdx = null, nameIdxSrc = null, nameIdxN = -1;
+  function byNameEntry(rel) {
+    const want = normPath(rel).split('/').pop().toLowerCase(); if (!want) return null;
+    if (nameIdxSrc !== local.files || nameIdxN !== local.files.size) {
+      nameIdx = new Map(); nameIdxSrc = local.files; nameIdxN = local.files.size;
+      const base = local.base ? local.base + '/' : '';
+      for (const [k, e] of local.files) {
+        if (base && !k.startsWith(base)) continue; // only files inside the storyboard's own folder
+        if (e.type === 'json' || e.session) continue;
+        const n = k.split('/').pop().toLowerCase();
+        const list = nameIdx.get(n); if (list) list.push(e); else nameIdx.set(n, [e]);
+      }
+    }
+    const hits = nameIdx.get(want);
+    return hits && hits.length === 1 ? hits[0] : null;
+  }
   function localEntry(rel) {
     if (!local.kind || !rel) return null;
     const full = joinPath(local.base, rel);
-    return local.files.get(full) || local.lower.get(full.toLowerCase()) || null;
+    return local.files.get(full) || local.lower.get(full.toLowerCase()) || byNameEntry(rel);
   }
   async function entryUrl(entry) {
     if (urlCache.has(entry.path)) return urlCache.get(entry.path);
@@ -221,7 +240,11 @@
   function proxyEntry(m) {
     if (!local.kind || !m || !m.path || !local.proxies) return null;
     const pp = proxyPathFor(joinPath(local.base, m.path));
-    return local.proxies.get(pp) || local.proxies.get(pp.toLowerCase()) || null;
+    const hit = local.proxies.get(pp) || local.proxies.get(pp.toLowerCase()); if (hit) return hit;
+    const e = localEntry(m.path); // v5.7.2: the clip may have been found by file name in a renamed folder; its _previews copy sits next to it
+    if (!e || e.path === pp) return null;
+    const pp2 = proxyPathFor(e.path);
+    return local.proxies.get(pp2) || local.proxies.get(pp2.toLowerCase()) || null;
   }
   async function proxyUrl(m) { const e = proxyEntry(m); return e ? entryUrl(e).catch(() => null) : null; }
   /** v3.4: THE visual resolver shared by board cards and the big preview.
